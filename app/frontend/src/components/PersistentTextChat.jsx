@@ -4043,6 +4043,7 @@ export default function PersistentTextChat() {
                 <input
                   type="number"
                   min="1000"
+                  max="300000"
                   step="1000"
                   value={
                     runtimeSupervisorPolicy

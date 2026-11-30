@@ -144,6 +144,39 @@ function main() {
     "Dashboard CSS"
   );
 
+  // The supervisor settings panel edits two numbers that the server clamps on
+  // write. A UI that accepts a value past the server's ceiling shows a number
+  // the process will silently cut down — the same drift the Model settings
+  // sliders were fixed for. Both inputs must carry the server's bounds.
+  // Server: healthCheckIntervalMs clamped 1000–300000,
+  //         maximumConsecutiveFailures clamped 1–50.
+  requireText(
+    component,
+    'min="1000"\n                  max="300000"',
+    "Dashboard UI healthCheckIntervalMs bound"
+  );
+  requireText(
+    component,
+    'min="1"\n                  max="50"',
+    "Dashboard UI maximumConsecutiveFailures bound"
+  );
+  for (const bound of [
+    [1000, 300000],
+    [500, 60000],
+    [1, 50],
+    [1000, 86400000],
+  ]) {
+    if (
+      !server.includes(
+        `${bound[0]},\n          ${bound[1]}`
+      )
+    ) {
+      throw new Error(
+        `Server supervisor clamp ${bound[0]}–${bound[1]} is missing.`
+      );
+    }
+  }
+
   if (
     policy.security
       ?.allowShellCommand !==
