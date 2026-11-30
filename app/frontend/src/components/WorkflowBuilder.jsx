@@ -257,7 +257,7 @@ function renderDraftText(step, steps) {
   }
 }
 
-function Inspector({ step, steps, onChange, channelCredentials = {}, onSetCredential, onPreviewChannel, sending = null, onSendNow }) {
+function Inspector({ step, steps, onChange, channelCredentials = {}, onSetCredential, onPreviewChannel, sending = null, onSendNow, maxAnswerTokens = 4096 }) {
   const cfg = step.config || {};
   const set = (key, value) => onChange({ ...step, config: { ...cfg, [key]: value } });
   const priorNames = useMemo(() => {
@@ -1351,6 +1351,7 @@ export default function WorkflowBuilder() {
                     onPreviewChannel={previewChannel}
                     sending={sendingStep === selectedStep.id}
                     onSendNow={sendNow}
+                    maxAnswerTokens={maxAnswerTokens}
                   />
                 </>
               ) : (
