@@ -131,6 +131,39 @@ function section(title) {
     /nativeToolCalling && chatFolderTools && Array\.isArray\(response\?\.toolCalls\)/.test(chat),
   );
 
+  section("prompt coherence: the folder prompt describes the protocol actually in use");
+  const chatIdx = (needle) => chat.indexOf(needle);
+  check(
+    "the tool-calling flag is decided before the folder prompt is built",
+    chatIdx("folderToolCalling = llmStatus?.settings?.toolCalling === true") !== -1
+      && chatIdx("folderToolCalling = llmStatus?.settings?.toolCalling === true") < chatIdx("let chatFolderContext"),
+  );
+  check(
+    "folder-context line tells the model to call tools directly when tool-calling is on",
+    chat.includes("by calling the tools provided to you: read_file, list_directory"),
+  );
+  check(
+    "folder-context line keeps the fenced-block instruction as the Path A branch",
+    /folderToolCalling[\s\S]*?by calling the tools provided to you[\s\S]*?: `\[You may read, search, edit and run commands inside these folders by emitting one fenced/.test(chat),
+  );
+  check(
+    "system-prompt folder instruction says to call tools directly when tool-calling is on",
+    chat.includes("Call the tools provided to you directly — there is no need to write JSON blocks."),
+  );
+  check(
+    "system-prompt folder instruction keeps the fenced-block JSON instruction as the Path A branch",
+    /folderToolCalling[\s\S]*?Call the tools provided to you directly[\s\S]*?: "You can work on those files directly[\s\S]*?emit one fenced ```luke-actions JSON block/.test(chat),
+  );
+  check(
+    "the tools decision reuses the flag (no second llm status fetch in that block)",
+    /const nativeToolCalling = folderToolCalling;/.test(chat)
+      && !/const nativeToolCalling = folderToolCalling;[\s\S]*?getLlmStatus\(\)/.test(chat),
+  );
+  check(
+    "Work Mode keeps its own fenced-block protocol, untouched by Path B",
+    /Tools — emit ONE fenced ```luke-actions block containing/.test(chat),
+  );
+
   section("tool schemas: agent-tools.mjs builds the folder tool set");
   const toolsMod = await import(`file://${toolsPath}`);
   const readOnly = toolsMod.buildChatFolderTools({ canWrite: false });

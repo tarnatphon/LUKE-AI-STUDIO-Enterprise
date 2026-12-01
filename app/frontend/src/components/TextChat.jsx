@@ -2624,6 +2624,22 @@ function TextChat({
       }
     }
 
+    // Native function-calling (Path B): ask once whether the backend was
+    // started with --jinja. Both the folder prompt and the tools we send key off
+    // this, so it is decided before either is built — the prompt must describe
+    // the mechanism the model will actually use, or it gets conflicting
+    // instructions (call the tools AND emit a fenced JSON block).
+    const folderChatActive = assistantMode !== "work" && chatFolders.length > 0;
+    let folderToolCalling = false;
+    if (folderChatActive) {
+      try {
+        const llmStatus = await getLlmStatus();
+        folderToolCalling = llmStatus?.settings?.toolCalling === true;
+      } catch {
+        folderToolCalling = false;
+      }
+    }
+
     // Approved chat folders: read-only retrieval, still bound to the grant the
     // user approved by hand. Nothing outside the folder can be reached.
     let chatFolderContext = "";
@@ -2656,7 +2672,9 @@ function TextChat({
       const permissionLine = assistantMode === "work"
         ? `[These folders were approved from the composer. Use them like the project Source Folders — reading and, where editing was allowed, writing — with relative paths only. The terminal and checks need a folder approved for editing, so they are not available on these read-only folders.]`
         : editableFolders.length > 0
-          ? `[You may read, search, edit and run commands inside these folders by emitting one fenced \`\`\`luke-actions block: {"actions":[{"tool":"write_file","path":"relative/file","content":"complete new content"}]}. Only relative paths inside the approved folders are accepted; anything outside is refused by the server. Tools: read_file, list_directory, write_file, apply_patch, create_file, search_code ({"pattern":"…"}), repo_map, find_symbol ({"name":"…"}), read_outline ({"path":"…"}), run_check ({"commandId":"test"|"lint"|"build"}), terminal ({"command":"…"}), update_tasks ({"tasks":[...]}), review_diff. Commands, checks and edits ask the user for approval first.]`
+          ? folderToolCalling
+              ? `[You may read, search, edit and run commands inside these folders by calling the tools provided to you: read_file, list_directory, write_file, apply_patch, create_file, search_code, repo_map, find_symbol, read_outline, run_check, terminal, update_tasks, review_diff. Only relative paths inside the approved folders are accepted; anything outside is refused by the server. Commands, checks and edits ask the user for approval first.]`
+              : `[You may read, search, edit and run commands inside these folders by emitting one fenced \`\`\`luke-actions block: {"actions":[{"tool":"write_file","path":"relative/file","content":"complete new content"}]}. Only relative paths inside the approved folders are accepted; anything outside is refused by the server. Tools: read_file, list_directory, write_file, apply_patch, create_file, search_code ({"pattern":"…"}), repo_map, find_symbol ({"name":"…"}), read_outline ({"path":"…"}), run_check ({"commandId":"test"|"lint"|"build"}), terminal ({"command":"…"}), update_tasks ({"tasks":[...]}), review_diff. Commands, checks and edits ask the user for approval first.]`
           : `[These folders were approved for reading only. You may read and quote them; to change files the user must attach the folder again with editing allowed, or use Work Mode.]`;
       chatFolderContext = [folderSections.join("\n\n").slice(0, MAX_DOCUMENT_CONTEXT_CHARS), permissionLine].filter(Boolean).join("\n\n");
     }
@@ -2891,10 +2909,16 @@ function TextChat({
       const chatFolderInstruction = assistantMode !== "work" && chatFolders.length > 0
         ? [
             `The user approved ${chatFolders.length === 1 ? "one folder" : `${chatFolders.length} folders`} for this conversation: ${chatFolders.map((folder) => folder.root).join(", ")}.`,
-            "You can work on those files directly instead of asking the user to copy and paste. When a tool is needed, emit one fenced ```luke-actions JSON block with {\"actions\":[...]}.",
-            "Supported here: {\"tool\":\"list_directory\",\"path\":\"relative/path\"}, {\"tool\":\"read_file\",\"path\":\"relative/file\"}"
-              + (editableChatFolders.length > 0 ? " and {\"tool\":\"write_file\",\"path\":\"relative/file\",\"content\":\"complete new content\"}" : "")
-              + ".",
+            folderToolCalling
+              ? "You can work on those files directly instead of asking the user to copy and paste. Call the tools provided to you directly — there is no need to write JSON blocks."
+              : "You can work on those files directly instead of asking the user to copy and paste. When a tool is needed, emit one fenced ```luke-actions JSON block with {\"actions\":[...]}.",
+            folderToolCalling
+              ? "Supported tools: list_directory(path), read_file(path)"
+                + (editableChatFolders.length > 0 ? ", write_file(path, content)" : "")
+                + "."
+              : "Supported here: {\"tool\":\"list_directory\",\"path\":\"relative/path\"}, {\"tool\":\"read_file\",\"path\":\"relative/file\"}"
+                + (editableChatFolders.length > 0 ? " and {\"tool\":\"write_file\",\"path\":\"relative/file\",\"content\":\"complete new content\"}" : "")
+                + ".",
             "Paths must be relative to an approved folder. The server refuses anything outside it, so never invent a path that leaves the folder.",
             editableChatFolders.length > 0
               ? `Editing is allowed in: ${editableChatFolders.map((folder) => folder.root).join(", ")}. Send the COMPLETE new file content, not a fragment, and confirm what you changed afterwards.`
@@ -2981,24 +3005,16 @@ function TextChat({
       let thinkingDuration = 0;
 
       // Native function-calling (Path B). Only in folder chats: Work Mode keeps
-      // its own ```luke-actions protocol. Ask the backend whether it was started
-      // with --jinja; when it was, send the folder tools as structured schemas
-      // so the model returns real tool_calls. When it wasn't, this stays empty
-      // and the response falls back to Path A's JSON-in-text protocol.
-      const folderChatActive = assistantMode !== "work" && chatFolders.length > 0;
-      let nativeToolCalling = false;
+      // its own ```luke-actions protocol. folderToolCalling was decided earlier
+      // — before the system prompt was built, so the prompt describes the right
+      // mechanism — and is reused here to decide which tool schemas to send.
+      // When it is false the request stays empty and the response falls back to
+      // Path A's JSON-in-text protocol.
+      const nativeToolCalling = folderToolCalling;
       let folderTools = [];
-      if (folderChatActive) {
-        try {
-          const llmStatus = await getLlmStatus();
-          nativeToolCalling = llmStatus?.settings?.toolCalling === true;
-        } catch {
-          nativeToolCalling = false;
-        }
-        if (nativeToolCalling) {
-          const canWrite = chatFolders.some((entry) => entry.canWrite === true);
-          folderTools = buildChatFolderTools({ canWrite });
-        }
+      if (nativeToolCalling) {
+        const canWrite = chatFolders.some((entry) => entry.canWrite === true);
+        folderTools = buildChatFolderTools({ canWrite });
       }
 
       const streamOptions = {
