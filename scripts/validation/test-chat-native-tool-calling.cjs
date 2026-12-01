@@ -132,6 +132,12 @@ function section(title) {
       && /: await executeChatFolderActions\(workActions\);/.test(chat),
   );
   check(
+    "TextChat surfaces a notice when tool calls are dropped at the round cap (no silent drop)",
+    /else if \(workActions\.length > 0 && agentRound >= MAX_WORK_AGENT_ROUNDS\)/.test(chat)
+      && /hit its round limit \(/.test(chat)
+      && /were not run/.test(chat),
+  );
+  check(
     "TextChat falls back to Path A text parsing when tool-calling is off",
     /nativeToolCalling && chatFolderTools && Array\.isArray\(response\?\.toolCalls\)/.test(chat),
   );

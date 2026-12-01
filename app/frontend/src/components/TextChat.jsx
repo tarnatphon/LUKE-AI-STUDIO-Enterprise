@@ -3240,6 +3240,21 @@ function TextChat({
           preserveComposer: true,
           agentRound: agentRound + 1,
         }]);
+      } else if (workActions.length > 0 && agentRound >= MAX_WORK_AGENT_ROUNDS) {
+        // The model still asked for tools on the final round, but the run is
+        // capped to stop it looping forever. Never drop the request silently:
+        // say why the tools were not run, so the model and the user both know
+        // the run stopped at the limit rather than finishing on its own.
+        setMessageQueue((current) => [...current, {
+          id: `work_agent_cap_${Date.now()}`,
+          text: assistantMode === "work"
+            ? `[The autonomous Work run hit its tool-round limit (${MAX_WORK_AGENT_ROUNDS}). The ${workActions.length} tool call(s) in that reply were not run, so the task may be incomplete. Ask me to continue, or start a fresh run.]`
+            : `[The chat tool run hit its round limit (${MAX_WORK_AGENT_ROUNDS}). The ${workActions.length} tool call(s) in that reply were not run, so the task may be incomplete. Ask me to continue, or attach the folder again to start fresh.]`,
+          attachments: [],
+          baseMessages: finalMessages,
+          preserveComposer: true,
+          agentRound: agentRound + 1,
+        }]);
       }
       const finalCompletionEstimate = Math.max(
         exactTokens,
