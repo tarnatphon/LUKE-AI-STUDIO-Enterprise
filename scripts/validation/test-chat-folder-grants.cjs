@@ -228,9 +228,9 @@ check("the conversation id is the grant scope", /conversationId: chatScope/.test
 check("a new chat starts a fresh scope and drops the approval", /chatScopeRef\.current = `chat_\$\{Date\.now\(\)\}`/.test(composerSource));
 check("the model is told when editing is allowed", /Editing is allowed in:/.test(composerSource) && /approved for reading only/i.test(composerSource));
 check("chat has its own action executor pinned to the folder", /executeChatFolderActions/.test(composerSource) && /\/api\/chat\/folder\/write/.test(composerSource));
-check("the chat executor refuses commands and the terminal", /Commands and the terminal are Work Mode only/.test(composerSource));
-check("every edit is confirmed with the user first", /Allow LUKE AI to \$\{existing \? "edit" : "create"\} this file\?/.test(composerSource));
-check("the chat executor only offers folder tools", /\["list_directory", "read_file", "write_file"\]/.test(composerSource));
+check("the chat executor runs the terminal inside the folder", /\/api\/chat\/folder\/terminal/.test(composerSource) && !/Commands and the terminal are Work Mode only/.test(composerSource));
+check("every edit is confirmed with the user first", /Allow LUKE AI to \$\{tool === "run_check" \? "run this check" : "make this change"\}\?/.test(composerSource));
+check("the chat executor offers the full folder tool set", /\["list_directory", "read_file", "write_file", "apply_patch", "create_file", "search_code", "repo_map", "find_symbol", "read_outline", "run_check", "terminal", "review_diff"\]/.test(composerSource));
 
 // ── Syntax check ──────────────────────────────────────────────────────────
 section("8. Syntax");

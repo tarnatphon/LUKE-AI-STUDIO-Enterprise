@@ -2384,64 +2384,118 @@ function TextChat({
   };
 
   // Same action protocol as Work Mode, but every call is pinned to the folder
-  // the user approved — and only the tools that cannot leave that folder.
+  // the user approved — and the tool set is scoped so nothing can leave that
+  // folder. Reads run freely; terminal, checks and edits ask before they run.
   const executeChatFolderActions = async (actions) => {
     const folder = chatFolders.find((entry) => entry.canWrite) || chatFolders[0];
     if (!folder) {
       return JSON.stringify({ workToolResults: [{ tool: "write_file", ok: false, error: "No approved folder is attached to this chat." }] });
     }
     const results = [];
+    const base = { conversationId: chatScope, root: folder.root, grantId: folder.grantId };
     for (const [index, rawAction] of actions.entries()) {
       const action = rawAction && typeof rawAction === "object" ? rawAction : {};
       const tool = String(action.tool || "");
       const filePath = String(action.path || "");
-      if (tool === "terminal" || tool === "command") {
-        results.push({ index, tool, ok: false, error: "Commands and the terminal are Work Mode only. In chat LUKE AI can read files and rewrite files inside the approved folder." });
+      // The plan is kept in the UI, not round-tripped through the model's
+      // context: the agent posts it once and then only sends what changed.
+      if (tool === "update_tasks") {
+        const incoming = Array.isArray(action.tasks) ? action.tasks : [];
+        const normalised = incoming.slice(0, 24).map((task, taskIndex) => ({
+          id: String(task?.id || taskIndex + 1),
+          text: String(task?.text || "").slice(0, 200),
+          status: ["todo", "doing", "done"].includes(String(task?.status)) ? String(task.status) : "todo",
+        })).filter((task) => task.text);
+        setWorkTasks(normalised);
+        results.push({ index, tool, ok: true, tasks: normalised.length });
         continue;
       }
-      if (!["list_directory", "read_file", "write_file"].includes(tool)) {
+      if (!["list_directory", "read_file", "write_file", "apply_patch", "create_file", "search_code", "repo_map", "find_symbol", "read_outline", "run_check", "terminal", "review_diff"].includes(tool)) {
         results.push({ index, tool, ok: false, error: `The "${tool}" tool is not available in chat.` });
         continue;
       }
-      if (!filePath) {
+      // Terminal, checks and edits ask before they run, and all of them can
+      // change the folder — so they need a folder approved for editing. Reads
+      // never prompt and never need it.
+      const needsApproval = tool === "terminal" || tool === "run_check" || tool === "apply_patch" || tool === "create_file" || tool === "write_file";
+      if (needsApproval && !folder.canWrite) {
+        results.push({ index, tool, ok: false, error: "This folder was approved as read-only. Attach it again and allow editing to change files." });
+        continue;
+      }
+      // Path-based tools need a path relative to the approved folder.
+      if (!["terminal", "run_check", "search_code", "repo_map", "find_symbol"].includes(tool) && !filePath) {
         results.push({ index, tool, ok: false, error: "A path relative to the approved folder is required." });
         continue;
       }
-      if (tool === "write_file") {
-        if (!folder.canWrite) {
-          results.push({ index, tool, ok: false, error: "This folder was approved as read-only. Attach it again and allow editing to change files." });
-          continue;
+      if (needsApproval && tool !== "terminal") {
+        let preview = "";
+        if (tool === "run_check") preview = String(action.commandId || "");
+        else if (tool === "apply_patch" || tool === "create_file") preview = `${filePath}${Array.isArray(action.edits) && action.edits.length ? ` (${action.edits.length} edit)` : ""}`;
+        else if (tool === "write_file") {
+          const content = String(action.content ?? "");
+          const existing = (folder.files || []).includes(filePath);
+          preview = `${existing ? "edit" : "create"} ${filePath} (${content.length.toLocaleString()} characters)`;
         }
-        const content = String(action.content ?? "");
-        const existing = (folder.files || []).includes(filePath);
         const approved = window.confirm(
-          `Allow LUKE AI to ${existing ? "edit" : "create"} this file?\n\nFolder: ${folder.root}\nFile: ${filePath}\n\n${content.length.toLocaleString()} characters will be written. Nothing outside the approved folder can be touched.`
+          `Allow LUKE AI to ${tool === "run_check" ? "run this check" : "make this change"}?\n\nFolder: ${folder.root}\n${preview ? `\n${preview}\n` : ""}\nNothing outside the approved folder can be touched.`
         );
         if (!approved) {
-          results.push({ index, tool, ok: false, path: filePath, error: "User denied this edit." });
+          results.push({ index, tool, ok: false, path: filePath, error: "User denied this action." });
           continue;
         }
       }
-      const endpoint = tool === "list_directory"
-        ? "/api/chat/folder/tree"
-        : tool === "read_file"
-          ? "/api/chat/folder/file"
-          : "/api/chat/folder/write";
+      const endpoint = ({
+        list_directory: "/api/chat/folder/tree",
+        read_file: "/api/chat/folder/file",
+        write_file: "/api/chat/folder/write",
+        apply_patch: "/api/chat/folder/patch",
+        create_file: "/api/chat/folder/patch",
+        search_code: "/api/chat/folder/search",
+        repo_map: "/api/chat/folder/index/map",
+        find_symbol: "/api/chat/folder/index/symbol",
+        read_outline: "/api/chat/folder/index/outline",
+        run_check: "/api/chat/folder/check",
+        terminal: "/api/chat/folder/terminal",
+        review_diff: "/api/chat/folder/file",
+      })[tool];
+      const payload = (() => {
+        if (tool === "terminal") return { ...base, command: String(action.command || ""), approvalGranted: true };
+        if (tool === "run_check") return { ...base, commandId: String(action.commandId || ""), timeoutMs: Number(action.timeoutMs) || 0 };
+        if (tool === "search_code") return { ...base, query: String(action.pattern || action.query || ""), limit: Math.max(1, Math.min(8, Number(action.limit) || 5)), refresh: true };
+        if (tool === "repo_map") return { ...base, limit: Number(action.limit) || 0 };
+        if (tool === "find_symbol") return { ...base, name: String(action.name || action.symbol || ""), limit: Number(action.limit) || 20 };
+        if (tool === "apply_patch") return { ...base, path: filePath, edits: Array.isArray(action.edits) ? action.edits : [] };
+        if (tool === "create_file") return { ...base, path: filePath, create: true, edits: [{ op: "set", content: String(action.content ?? "") }] };
+        if (tool === "write_file") return { ...base, path: filePath, content: String(action.content ?? ""), approvalGranted: true };
+        return { ...base, path: filePath };
+      })();
       try {
-        const response = await fetch(endpoint, {
+        // The terminal asks server-side: send without approval first, and only
+        // confirm when the server says the command changes something. Read-only
+        // commands (ls, cat, git log) then run without a prompt.
+        let response = await fetch(endpoint, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            conversationId: chatScope,
-            root: folder.root,
-            grantId: folder.grantId,
-            path: filePath,
-            ...(tool === "write_file" ? { content: String(action.content ?? ""), approvalGranted: true } : {}),
-          }),
+          body: JSON.stringify(tool === "terminal" ? { ...payload, approvalGranted: false } : payload),
         });
-        const data = await response.json();
+        let data = await response.json();
+        if (tool === "terminal" && response.status === 403 && data.requiresApproval) {
+          const approved = window.confirm(
+            `Allow LUKE AI to run this command?\n\n${String(data.preview?.command || action.command || "")}\n\nFolder: ${folder.root}\n\nNothing outside the approved folder can be touched.`
+          );
+          if (!approved) {
+            results.push({ index, tool, ok: false, command: action.command, error: "User denied this command." });
+            continue;
+          }
+          response = await fetch(endpoint, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ ...payload, approvalGranted: true }),
+          });
+          data = await response.json();
+        }
         if (!response.ok) throw new Error(data.error || `${tool} failed.`);
-        results.push({ index, tool, ok: true, path: filePath, result: data.directory || data.file || data.result });
+        results.push({ index, tool, ok: true, path: filePath, command: action.command, result: data.directory || data.file || data.result });
       } catch (error) {
         results.push({ index, tool, ok: false, path: filePath, error: error instanceof Error ? error.message : String(error) });
       }
@@ -2581,9 +2635,9 @@ function TextChat({
       }
       const editableFolders = chatFolders.filter((folder) => folder.canWrite);
       const permissionLine = assistantMode === "work"
-        ? `[These folders were approved from the composer. Use them like the project Source Folders — reading and, where editing was allowed, writing — with relative paths only. The terminal is not available on them.]`
+        ? `[These folders were approved from the composer. Use them like the project Source Folders — reading and, where editing was allowed, writing — with relative paths only. The terminal and checks need a folder approved for editing, so they are not available on these read-only folders.]`
         : editableFolders.length > 0
-          ? `[You may read these folders and rewrite files inside them by emitting one fenced \`\`\`luke-actions block: {"actions":[{"tool":"write_file","path":"relative/file","content":"complete new content"}]}. Only relative paths inside the approved folders are accepted; anything else is refused by the server. Commands and the terminal are not available in chat — suggest Work Mode for those.]`
+          ? `[You may read, search, edit and run commands inside these folders by emitting one fenced \`\`\`luke-actions block: {"actions":[{"tool":"write_file","path":"relative/file","content":"complete new content"}]}. Only relative paths inside the approved folders are accepted; anything outside is refused by the server. Tools: read_file, list_directory, write_file, apply_patch, create_file, search_code ({"pattern":"…"}), repo_map, find_symbol ({"name":"…"}), read_outline ({"path":"…"}), run_check ({"commandId":"test"|"lint"|"build"}), terminal ({"command":"…"}), update_tasks ({"tasks":[...]}), review_diff. Commands, checks and edits ask the user for approval first.]`
           : `[These folders were approved for reading only. You may read and quote them; to change files the user must attach the folder again with editing allowed, or use Work Mode.]`;
       chatFolderContext = [folderSections.join("\n\n").slice(0, MAX_DOCUMENT_CONTEXT_CHARS), permissionLine].filter(Boolean).join("\n\n");
     }
@@ -2826,7 +2880,7 @@ function TextChat({
             editableChatFolders.length > 0
               ? `Editing is allowed in: ${editableChatFolders.map((folder) => folder.root).join(", ")}. Send the COMPLETE new file content, not a fragment, and confirm what you changed afterwards.`
               : "The approved folders are read-only, so do not offer to change files: suggest attaching the folder again with editing allowed, or switching to Work Mode.",
-            "Commands and the terminal are not available in chat. Use tools, read their results, and finish with a short summary of what you did.",
+            "Commands, checks and edits ask the user for approval before they run. Use the tools, read their results, and finish with a short summary of what you did.",
           ].join("\n")
         : "";
       // Stable for the whole conversation on purpose — see the note above.

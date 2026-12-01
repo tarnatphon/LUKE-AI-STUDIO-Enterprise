@@ -304,7 +304,7 @@ async function main() {
       const window = start === -1 ? "" : server.slice(start, start + 800);
       check(`${endpoint} asserts the folder grant before doing anything`, /assertWorkFolderGrant|assertChatFolderWrite/.test(window));
     }
-    check("the chat executor never sends a shell command", !/executeChatFolderActions[\s\S]{0,4000}terminal/.test(composer) || /Commands and the terminal are Work Mode only/.test(composer));
+    check("the chat executor sends shell commands only to the contained chat endpoint", /terminal: "\/api\/chat\/folder\/terminal"/.test(composer) && !/executeChatFolderActions[\s\S]{0,12000}\/api\/work\/terminal/.test(composer));
     check("every chat edit asks the user first", /window\.confirm\([\s\S]{0,200}Allow LUKE AI to/.test(composer));
   } finally {
     child.kill("SIGTERM");
