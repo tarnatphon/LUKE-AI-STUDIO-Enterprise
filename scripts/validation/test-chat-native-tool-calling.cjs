@@ -59,6 +59,11 @@ function section(title) {
     "toolCalling is published on /api/llm/status via settings",
     /settings: llmSettings,/.test(serve) && /toolCalling: llmSettings\.toolCalling === true/.test(serve),
   );
+  check(
+    "serve.cjs exposes a chat-scoped check-plan endpoint (lists detected command ids)",
+    /if \(req\.url === "\/api\/chat\/folder\/check\/plan" && req\.method === "POST"\)/.test(serve)
+      && /const plan = await detectProjectCommands\(root\);/.test(serve),
+  );
 
   section("frontend: streamChatWithLlm sends tools and collects tool_calls");
   const api = fs.readFileSync(apiPath, "utf8");
@@ -163,6 +168,20 @@ function section(title) {
     "Work Mode keeps its own fenced-block protocol, untouched by Path B",
     /Tools — emit ONE fenced ```luke-actions block containing/.test(chat),
   );
+  check(
+    "TextChat fetches the chat folder check plan and hands the model the real command ids",
+    /\/api\/chat\/folder\/check\/plan/.test(chat)
+      && /Verification commands available in this folder:/.test(chat),
+  );
+  check(
+    "the chat folder context carries the check-plan line",
+    /chatFolderContext = \[folderSections\.join\("\\n\\n"\)\.slice\(0, MAX_DOCUMENT_CONTEXT_CHARS\), permissionLine, checkPlanLine\]/.test(chat),
+  );
+  check(
+    "the Path A fallback no longer hardcodes the wrong run_check ids",
+    !/commandId":"test"\|"lint"\|"build"/.test(chat)
+      && /commandId":"<one of the ids listed as available>"/.test(chat),
+  );
 
   section("tool schemas: agent-tools.mjs builds the folder tool set");
   const toolsMod = await import(`file://${toolsPath}`);
@@ -191,6 +210,34 @@ function section(title) {
     "write_file requires path and content",
     writable.find((t) => t.function.name === "write_file").function.parameters.properties.path?.required === true
       && writable.find((t) => t.function.name === "write_file").function.parameters.properties.content?.required === true,
+  );
+
+  const applyPatch = writable.find((t) => t.function.name === "apply_patch");
+  const editProps = applyPatch?.function?.parameters?.properties?.edits?.items?.properties || {};
+  const editOps = editProps.op?.enum || [];
+  check(
+    "apply_patch advertises every op the server applies",
+    ["set", "replace", "delete", "insert_after", "insert_before", "append", "prepend"].every((op) => editOps.includes(op)),
+    `got ${JSON.stringify(editOps)}`,
+  );
+  check(
+    "apply_patch edits carry the fields each op needs",
+    ["old", "new", "content", "text", "anchor", "count"].every((field) => field in editProps),
+    `got ${JSON.stringify(Object.keys(editProps))}`,
+  );
+
+  const runCheck = writable.find((t) => t.function.name === "run_check");
+  const commandIdSchema = runCheck?.function?.parameters?.properties?.commandId || {};
+  check(
+    "run_check commandId is a free string (not the wrong test/lint/build enum)",
+    !Array.isArray(commandIdSchema.enum)
+      && /Verification commands available/.test(String(commandIdSchema.description || "")),
+  );
+
+  const listDir = readOnly.find((t) => t.function.name === "list_directory");
+  check(
+    "list_directory accepts an optional subfolder path",
+    Boolean(listDir?.function?.parameters?.properties?.path),
   );
 
   console.log(`\n${passed} passed, ${failed} failed`);

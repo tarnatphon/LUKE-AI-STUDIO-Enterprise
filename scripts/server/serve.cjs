@@ -23446,6 +23446,25 @@ const handleRequest = async (req, res) => {
     }
   }
 
+  // POST /api/chat/folder/check/plan — the verification commands detected in
+  // the approved chat folder (test/lint/build ids), so the agent knows which
+  // commandId values run_check accepts. A pure read: any approved folder,
+  // read or writable, may list what it could run.
+  if (req.url === "/api/chat/folder/check/plan" && req.method === "POST") {
+    try {
+      const body = await readJsonRequestBody(req);
+      const root = assertWorkFolderGrant({
+        projectId: `chat:${String(body.conversationId || "").trim()}`,
+        root: body.root,
+        grantId: body.grantId,
+      });
+      const plan = await detectProjectCommands(root);
+      return json(res, 200, { ok: true, root: plan.root, commands: plan.commands });
+    } catch (error) {
+      return json(res, error.statusCode || 500, { ok: false, error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+
   // POST /api/chat/folder/check — run the project's detected test/lint/build
   // command inside the approved chat folder, so the agent can verify its edits.
   if (req.url === "/api/chat/folder/check" && req.method === "POST") {
