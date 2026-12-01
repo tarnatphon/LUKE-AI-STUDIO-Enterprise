@@ -28709,7 +28709,20 @@ async function doLlmChat(req, res, body, retryCount = 0) {
       presence_penalty: Number.isFinite(Number(body.presence_penalty)) ? Number(body.presence_penalty) : 0.0,
       seed: Number.isInteger(Number(body.seed)) ? Number(body.seed) : undefined,
       stop: Array.isArray(body.stop) ? body.stop : (body.stop ? [body.stop] : undefined),
-      response_format: normalizeLlmResponseFormatCandidate(body.response_format, body.responseFormat),
+      // Native function-calling (Path B). llama-server honours the `tools`
+      // array only when it was started with --jinja (llmSettings.toolCalling);
+      // without the flag the request is accepted and answered in prose, so this
+      // is safe either way, but gating keeps the payload honest. When tools are
+      // present, response_format is dropped: tool-calling and a JSON response
+      // schema are different modes and llama.cpp does not combine them.
+      ...(llmSettings.toolCalling === true && Array.isArray(body.tools) && body.tools.length > 0
+        ? {
+            tools: body.tools,
+            ...(body.tool_choice ? { tool_choice: body.tool_choice } : {}),
+          }
+        : {
+            response_format: normalizeLlmResponseFormatCandidate(body.response_format, body.responseFormat),
+          }),
     });
 
     if (isStream) {
