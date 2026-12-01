@@ -321,6 +321,29 @@ function toolCallToAction(call) {
   return { tool: String(fn.name || ""), ...args };
 }
 
+/**
+ * One-line summary of the tools an agent round called, so the user can see what
+ * the agent did rather than only the results. Each call renders as
+ * `tool(primary-arg)` — the path, command, pattern or id that identifies it.
+ */
+function summariseCalls(actions) {
+  return (Array.isArray(actions) ? actions : [])
+    .map((action) => {
+      const tool = String(action?.tool || "");
+      if (!tool) return "";
+      let detail = "";
+      if (tool === "terminal") detail = String(action.command || "").slice(0, 80);
+      else if (tool === "run_check") detail = String(action.commandId || "");
+      else if (tool === "search_code") detail = String(action.pattern || action.query || "").slice(0, 60);
+      else if (tool === "find_symbol") detail = String(action.name || action.symbol || "");
+      else if (tool === "list_directory") detail = String(action.path || "").slice(0, 60) || ".";
+      else detail = String(action.path || "").slice(0, 80);
+      return detail ? `${tool}(${detail})` : tool;
+    })
+    .filter(Boolean)
+    .join(", ");
+}
+
 function ChatThinkingSection({ reasoning, timeElapsed, isComplete }) {
   const [isExpanded, setIsExpanded] = useState(true);
 
@@ -3230,11 +3253,12 @@ function TextChat({
         const toolResults = assistantMode === "work"
           ? await executeWorkActions(workActions)
           : await executeChatFolderActions(workActions);
+        const callSummary = summariseCalls(workActions);
         setMessageQueue((current) => [...current, {
           id: `work_agent_${Date.now()}_${agentRound + 1}`,
           text: assistantMode === "work"
-            ? `[Automatic Work tool results — continue the task without asking me to copy or paste anything.]\n${toolResults}`
-            : `[Approved folder tool results — carry on and finish the task. Only files inside the approved folder can be touched.]\n${toolResults}`,
+            ? `[Work tools called: ${callSummary}]\n[Automatic Work tool results — continue the task without asking me to copy or paste anything.]\n${toolResults}`
+            : `[Folder tools called: ${callSummary}]\n[Approved folder tool results — carry on and finish the task. Only files inside the approved folder can be touched.]\n${toolResults}`,
           attachments: [],
           baseMessages: finalMessages,
           preserveComposer: true,

@@ -138,6 +138,13 @@ function section(title) {
       && /were not run/.test(chat),
   );
   check(
+    "TextChat shows which tools the agent called before the results",
+    /function summariseCalls\(actions\)/.test(chat)
+      && /const callSummary = summariseCalls\(workActions\);/.test(chat)
+      && /Folder tools called: \$\{callSummary\}/.test(chat)
+      && /Work tools called: \$\{callSummary\}/.test(chat),
+  );
+  check(
     "TextChat falls back to Path A text parsing when tool-calling is off",
     /nativeToolCalling && chatFolderTools && Array\.isArray\(response\?\.toolCalls\)/.test(chat),
   );
