@@ -23417,6 +23417,128 @@ const handleRequest = async (req, res) => {
   }
 
 
+  // POST /api/chat/folder/terminal — run a bounded command inside an approved
+  // chat folder. Reuses the Work terminal runner, which whitelists programs,
+  // pins the working directory to the grant, checks every argument stays inside
+  // the folder, and asks before anything that changes state. Chat scope is
+  // allowed here (the Work endpoints refuse it) because the user approved this
+  // folder for the conversation; approval for each command is still required.
+  if (req.url === "/api/chat/folder/terminal" && req.method === "POST") {
+    try {
+      const body = await readJsonRequestBody(req);
+      const root = assertWorkFolderGrant({
+        projectId: `chat:${String(body.conversationId || "").trim()}`,
+        root: body.root,
+        grantId: body.grantId,
+      });
+      const result = await runTypedWorkCommand({
+        root,
+        command: body.command,
+        approvalGranted: body.approvalGranted === true,
+        timeoutMs: body.timeoutMs,
+      });
+      return json(res, 200, { ok: true, result });
+    } catch (error) {
+      if (error && error.requiresApproval) {
+        return json(res, 403, { ok: false, requiresApproval: true, preview: error.preview, error: error.message });
+      }
+      return json(res, error.statusCode || 500, { ok: false, error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+
+  // POST /api/chat/folder/check — run the project's detected test/lint/build
+  // command inside the approved chat folder, so the agent can verify its edits.
+  if (req.url === "/api/chat/folder/check" && req.method === "POST") {
+    try {
+      const body = await readJsonRequestBody(req);
+      const root = assertWorkFolderGrant({
+        projectId: `chat:${String(body.conversationId || "").trim()}`,
+        root: body.root,
+        grantId: body.grantId,
+      });
+      const result = await runProjectCheck({ root, commandId: body.commandId, timeoutMs: body.timeoutMs });
+      return json(res, 200, { ok: true, result });
+    } catch (error) {
+      return json(res, error.statusCode || 500, { ok: false, error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+
+  // POST /api/chat/folder/patch — targeted edits inside an approved chat folder
+  // that was ticked "allow editing". Anchored and verified like Work Mode, and
+  // joined to the run's shadow backup so one click undoes the lot.
+  if (req.url === "/api/chat/folder/patch" && req.method === "POST") {
+    try {
+      const body = await readJsonRequestBody(req);
+      const root = assertChatFolderWrite({
+        projectId: `chat:${String(body.conversationId || "").trim()}`,
+        root: body.root,
+        grantId: body.grantId,
+      });
+      if (body.runId) {
+        await snapshotFile({ root, runId: body.runId, filePath: body.path });
+      }
+      const result = await applyFilePatch({
+        root,
+        filePath: body.path,
+        edits: body.edits,
+        expectedModifiedAt: body.expectedModifiedAt,
+        create: body.create === true,
+      });
+      return json(res, 200, { ok: true, result });
+    } catch (error) {
+      return json(res, error.statusCode || 500, { ok: false, error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+
+  // POST /api/chat/folder/index/map — shaped directory map of the approved chat
+  // folder, so the agent can understand the project without reading every file.
+  if (req.url === "/api/chat/folder/index/map" && req.method === "POST") {
+    try {
+      const body = await readJsonRequestBody(req);
+      const root = assertWorkFolderGrant({
+        projectId: `chat:${String(body.conversationId || "").trim()}`,
+        root: body.root,
+        grantId: body.grantId,
+      });
+      const result = await repoMap(body.root, { limit: body.limit });
+      return json(res, 200, { ok: true, result });
+    } catch (error) {
+      return json(res, error.statusCode || 500, { ok: false, error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+
+  // POST /api/chat/folder/index/symbol — where a symbol is defined and used
+  if (req.url === "/api/chat/folder/index/symbol" && req.method === "POST") {
+    try {
+      const body = await readJsonRequestBody(req);
+      const root = assertWorkFolderGrant({
+        projectId: `chat:${String(body.conversationId || "").trim()}`,
+        root: body.root,
+        grantId: body.grantId,
+      });
+      const result = await findSymbol(body.root, { name: body.name, limit: body.limit });
+      return json(res, 200, { ok: true, result });
+    } catch (error) {
+      return json(res, error.statusCode || 500, { ok: false, error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+
+  // POST /api/chat/folder/index/outline — one file's skeleton without reading it
+  if (req.url === "/api/chat/folder/index/outline" && req.method === "POST") {
+    try {
+      const body = await readJsonRequestBody(req);
+      const root = assertWorkFolderGrant({
+        projectId: `chat:${String(body.conversationId || "").trim()}`,
+        root: body.root,
+        grantId: body.grantId,
+      });
+      const result = await outlineFile(body.root, body.path);
+      return json(res, 200, { ok: true, result });
+    } catch (error) {
+      return json(res, error.statusCode || 500, { ok: false, error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+
   // POST /api/chat/history/append — archive one finished exchange
   if (req.url === "/api/chat/history/append" && req.method === "POST") {
     try {
