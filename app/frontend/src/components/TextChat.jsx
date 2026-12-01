@@ -10,6 +10,7 @@ import ModelArenaPanel from "./ModelArenaPanel";
 import { expandJsonAnswer, looksLikeInstructionEcho, splitAnswerBlocks, terminalCommandLines } from "../lib/work-answer-blocks.mjs";
 import { safeExternalUrl } from "../lib/safe-link.mjs";
 import { isWorkReadyModel, recommendWorkModel } from "../lib/text-model-library.mjs";
+import { buildChatFolderTools } from "../lib/agent-tools.mjs";
 import {
   ZIP_MAX_BYTES,
   describeZipLimit,
@@ -300,6 +301,24 @@ function parseWorkActions(content) {
     } catch {}
   }
   return actions.slice(0, 8);
+}
+
+/**
+ * Convert a native function-calling `tool_call` (Path B) into the action object
+ * `executeChatFolderActions` already expects. The schemas in agent-tools.mjs use
+ * the same parameter names the executor reads (path, content, pattern, edits,
+ * command, tasks, ...), so the parsed arguments spread straight onto `tool`.
+ */
+function toolCallToAction(call) {
+  const fn = call?.function || {};
+  let args = {};
+  try {
+    const parsed = JSON.parse(String(fn.arguments || "{}"));
+    args = parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    args = {};
+  }
+  return { tool: String(fn.name || ""), ...args };
 }
 
 function ChatThinkingSection({ reasoning, timeElapsed, isComplete }) {
@@ -2961,6 +2980,27 @@ function TextChat({
       let thinkingEndedAt = null;
       let thinkingDuration = 0;
 
+      // Native function-calling (Path B). Only in folder chats: Work Mode keeps
+      // its own ```luke-actions protocol. Ask the backend whether it was started
+      // with --jinja; when it was, send the folder tools as structured schemas
+      // so the model returns real tool_calls. When it wasn't, this stays empty
+      // and the response falls back to Path A's JSON-in-text protocol.
+      const folderChatActive = assistantMode !== "work" && chatFolders.length > 0;
+      let nativeToolCalling = false;
+      let folderTools = [];
+      if (folderChatActive) {
+        try {
+          const llmStatus = await getLlmStatus();
+          nativeToolCalling = llmStatus?.settings?.toolCalling === true;
+        } catch {
+          nativeToolCalling = false;
+        }
+        if (nativeToolCalling) {
+          const canWrite = chatFolders.some((entry) => entry.canWrite === true);
+          folderTools = buildChatFolderTools({ canWrite });
+        }
+      }
+
       const streamOptions = {
         assistantMode,
         temperature: requestTemperature,
@@ -2973,6 +3013,11 @@ function TextChat({
         enableThinking: thinkingEnabled,
         useWeb: useWebSearch,
         timeFilter: webTimeFilter,
+        // Native function-calling: pass the folder tool schemas only when the
+        // backend supports them. When empty, the server keeps response_format
+        // and the model answers in prose (Path A).
+        tools: folderTools.length > 0 ? folderTools : undefined,
+        tool_choice: folderTools.length > 0 ? "auto" : undefined,
         signal: controller.signal,
       };
       const handleStreamToken = (_token, fullText, _reasoningToken, fullReasoning) => {
@@ -3111,7 +3156,15 @@ function TextChat({
       }
       archiveTurnToHistory(convId, finalMessages, selectedModel);
       const chatFolderTools = assistantMode !== "work" && chatFolders.length > 0;
-      const workActions = assistantMode === "work" || chatFolderTools ? parseWorkActions(processed.content) : [];
+      // Path B: when the backend returned structured tool_calls, those are the
+      // actions — no text parsing needed. Path A (parseWorkActions) stays the
+      // fallback whenever the model answered in prose or tool-calling is off.
+      const nativeActions = (nativeToolCalling && chatFolderTools && Array.isArray(response?.toolCalls) && response.toolCalls.length > 0)
+        ? response.toolCalls.map(toolCallToAction).filter((action) => action.tool)
+        : [];
+      const workActions = assistantMode === "work" || chatFolderTools
+        ? [...nativeActions, ...(nativeActions.length > 0 ? [] : parseWorkActions(processed.content))]
+        : [];
       // The model sometimes answers with the round instructions themselves —
       // "# Update tasks", "update_tasks", "# Start editing" — which is not
       // work and is not an answer either. Asked once, plainly, to do the job;

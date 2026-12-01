@@ -39,7 +39,14 @@ const limits = {
   // templates) was moved out to image-prompt-budget.cjs and
   // services/imagePromptTemplates.js so it ships in the Generator's lazy chunk
   // instead. Anything larger than this should be split, not absorbed.
-  initialJsBytes: 302 * 1024,
+  //
+  // Raised again by 2 KiB (302 -> 304 KiB) for the chat coding agent's native
+  // function-calling (Path B). streamChatWithLlm lives in services/api.js, which
+  // is in the entry, and now reassembles streamed tool_call deltas (mergeToolCalls)
+  // and carries tools/tool_choice on the request. The tool schemas themselves and
+  // the dispatch loop stay in TextChat's lazy chunk; only the shared stream
+  // plumbing is entry growth, so this is a small, deliberate raise.
+  initialJsBytes: 304 * 1024,
   initialCssGzipBytes: 26 * 1024,
 };
 

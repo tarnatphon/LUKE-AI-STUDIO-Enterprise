@@ -942,6 +942,11 @@ export async function streamChatWithLlm(messages, options = {}, onToken = () => 
       response_format: buildLlmResponseFormat(options),
       useWeb: options.useWeb === true,
       timeFilter: options.timeFilter || "any",
+      // Native function-calling (Path B): the chat agent's tool schemas.
+      // Undefined values are dropped by JSON.stringify, so a plain chat sends
+      // nothing and the server's response_format path is untouched.
+      tools: options.tools,
+      tool_choice: options.tool_choice,
     }),
   };
   if (options.signal) {
@@ -965,6 +970,7 @@ export async function streamChatWithLlm(messages, options = {}, onToken = () => 
           timings: null,
           finishReason: "non_stream_fallback",
           webSources: [],
+          toolCalls: [],
         };
       }
     }
@@ -986,6 +992,7 @@ export async function streamChatWithLlm(messages, options = {}, onToken = () => 
   let timings = null;
   let finishReason = null;
   let webSources = [];
+  let toolCalls = [];
 
   const normalizeTextDelta = (value) => {
     if (typeof value === "string") return value;
@@ -1002,6 +1009,28 @@ export async function streamChatWithLlm(messages, options = {}, onToken = () => 
       if (typeof value.content === "string") return value.content;
     }
     return "";
+  };
+
+  /**
+   * Merge streamed tool_call deltas into one call per index. llama-server
+   * sends tool calls as incremental deltas: the id and function name arrive
+   * once, the JSON arguments arrive in pieces. Reassemble by index.
+   */
+  const mergeToolCalls = (acc, deltas) => {
+    if (!Array.isArray(deltas)) return acc;
+    for (const delta of deltas) {
+      if (!delta || typeof delta !== "object") continue;
+      const idx = Number.isFinite(Number(delta.index)) ? Number(delta.index) : acc.length;
+      const existing = acc[idx] || { id: "", type: "function", function: { name: "", arguments: "" } };
+      if (typeof delta.id === "string" && delta.id) existing.id = delta.id;
+      if (typeof delta.type === "string" && delta.type) existing.type = delta.type;
+      if (delta.function?.name) existing.function.name = delta.function.name;
+      if (typeof delta.function?.arguments === "string" && delta.function.arguments) {
+        existing.function.arguments = (existing.function.arguments || "") + delta.function.arguments;
+      }
+      acc[idx] = existing;
+    }
+    return acc;
   };
 
   const consumeEvent = (eventText) => {
@@ -1040,6 +1069,11 @@ export async function streamChatWithLlm(messages, options = {}, onToken = () => 
         parsed.reasoning_content
       );
       if (choice?.finish_reason) finishReason = choice.finish_reason;
+
+      // Native function-calling (Path B): collect structured tool calls the
+      // model emitted, in addition to any prose content.
+      if (Array.isArray(choice?.delta?.tool_calls)) toolCalls = mergeToolCalls(toolCalls, choice.delta.tool_calls);
+      if (Array.isArray(choice?.message?.tool_calls)) toolCalls = mergeToolCalls(toolCalls, choice.message.tool_calls);
 
       if (token || reasoningToken) {
         content += token;
@@ -1098,8 +1132,8 @@ export async function streamChatWithLlm(messages, options = {}, onToken = () => 
     reader.releaseLock();
   }
 
-  if (!content && !reasoningContent) throw new Error("The text model returned an empty streamed response.");
-  return { content, reasoningContent, usage, timings, finishReason, webSources };
+  if (!content && !reasoningContent && toolCalls.length === 0) throw new Error("The text model returned an empty streamed response.");
+  return { content, reasoningContent, usage, timings, finishReason, webSources, toolCalls };
 }
 
 export async function searchWeb(query, options = {}) {
