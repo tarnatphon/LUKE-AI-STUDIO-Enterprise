@@ -288,6 +288,7 @@ async function main() {
       "/api/work/terminal/session", "/api/work/review/diff", "/api/work/search",
       "/api/chat/folder/tree", "/api/chat/folder/file", "/api/chat/folder/write",
       "/api/chat/folder/search", "/api/chat/folder/grant", "/api/chat/folder/revoke",
+      "/api/chat/folder/check/plan",
       // Work agent loop (each one asserts the folder grant before it acts)
       "/api/work/check/plan", "/api/work/check/run", "/api/work/file/patch",
       "/api/work/index/map", "/api/work/index/outline", "/api/work/index/symbol",

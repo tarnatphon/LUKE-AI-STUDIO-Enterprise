@@ -32,8 +32,8 @@ export function buildChatFolderTools({ canWrite = false } = {}) {
   const readTools = [
     tool(
       "list_directory",
-      "List the files and folders inside the approved folder (relative paths).",
-      {},
+      "List the files and folders inside the approved folder, or inside a subfolder when a relative path is given.",
+      { path: stringParam("Optional subfolder path relative to the approved folder. Omit to list the folder root.") },
     ),
     tool(
       "read_file",
@@ -92,14 +92,19 @@ export function buildChatFolderTools({ canWrite = false } = {}) {
         path: stringParam("Path relative to the approved folder.", { required: true }),
         edits: {
           type: "array",
-          description: "Ordered edits to apply.",
+          description: "Ordered edits to apply, in the order they should be applied. Each edit has an \"op\" plus the fields that op needs; \"old\" and \"anchor\" must match the file EXACTLY, including indentation.",
           items: {
             type: "object",
             properties: {
-              op: stringParam("Edit operation, e.g. \"set\" or \"replace\"."),
-              old: stringParam("Text to match (for replace)."),
-              content: stringParam("Replacement text (for set)."),
+              op: { type: "string", enum: ["set", "replace", "delete", "insert_after", "insert_before", "append", "prepend"], description: "The edit operation." },
+              old: stringParam("Exact text to find. Required for replace and delete."),
+              new: stringParam("Replacement text for replace."),
+              content: stringParam("For set: the complete replacement text. Also accepted as the replacement for replace."),
+              text: stringParam("For insert_after, insert_before, append and prepend: the text to insert."),
+              anchor: stringParam("Exact text to anchor on. Required for insert_after and insert_before."),
+              count: numberParam("If the matched text appears more than once, how many times to apply. Optional."),
             },
+            required: ["op"],
           },
         },
       },
@@ -114,9 +119,9 @@ export function buildChatFolderTools({ canWrite = false } = {}) {
     ),
     tool(
       "run_check",
-      "Run the project's detected test, lint or build command inside the approved folder. Asks the user for approval first.",
+      "Run one of the project's detected test, lint or build commands inside the approved folder. Asks the user for approval first.",
       {
-        commandId: stringParam("Which check to run: \"test\", \"lint\" or \"build\".", { required: true, enum: ["test", "lint", "build"] }),
+        commandId: stringParam("The id of the check to run, exactly as listed under \"Verification commands available\" (e.g. \"npm-test\", \"pytest\", \"cargo-test\").", { required: true }),
         timeoutMs: numberParam("Timeout in milliseconds."),
       },
     ),

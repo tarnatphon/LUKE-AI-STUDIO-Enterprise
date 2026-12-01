@@ -2669,14 +2669,37 @@ function TextChat({
         folderSections.push([listing, searchSection].filter(Boolean).join("\n\n"));
       }
       const editableFolders = chatFolders.filter((folder) => folder.canWrite);
+      // Verification commands the agent may run_check. The ids are project-
+      // specific (npm-test, pytest, cargo-test, ...), not "test"/"lint"/"build",
+      // so they are read from the folder and handed to the model — otherwise
+      // run_check can only guess an id the server will reject.
+      const checkFolder = chatFolders.find((entry) => entry.canWrite) || chatFolders[0];
+      let checkPlanLine = "";
+      if (checkFolder && assistantMode !== "work") {
+        try {
+          const planRes = await fetch("/api/chat/folder/check/plan", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ conversationId: chatScope, root: checkFolder.root, grantId: checkFolder.grantId }),
+          });
+          const planData = await planRes.json();
+          if (planRes.ok && Array.isArray(planData.commands) && planData.commands.length) {
+            checkPlanLine = `Verification commands available in this folder: ${planData.commands.map((entry) => `${entry.id} (${entry.label})`).join(", ")}.`;
+          } else {
+            checkPlanLine = "No test, lint or build command was detected in this folder, so say so instead of inventing one.";
+          }
+        } catch {
+          checkPlanLine = "";
+        }
+      }
       const permissionLine = assistantMode === "work"
         ? `[These folders were approved from the composer. Use them like the project Source Folders — reading and, where editing was allowed, writing — with relative paths only. The terminal and checks need a folder approved for editing, so they are not available on these read-only folders.]`
         : editableFolders.length > 0
           ? folderToolCalling
               ? `[You may read, search, edit and run commands inside these folders by calling the tools provided to you: read_file, list_directory, write_file, apply_patch, create_file, search_code, repo_map, find_symbol, read_outline, run_check, terminal, update_tasks, review_diff. Only relative paths inside the approved folders are accepted; anything outside is refused by the server. Commands, checks and edits ask the user for approval first.]`
-              : `[You may read, search, edit and run commands inside these folders by emitting one fenced \`\`\`luke-actions block: {"actions":[{"tool":"write_file","path":"relative/file","content":"complete new content"}]}. Only relative paths inside the approved folders are accepted; anything outside is refused by the server. Tools: read_file, list_directory, write_file, apply_patch, create_file, search_code ({"pattern":"…"}), repo_map, find_symbol ({"name":"…"}), read_outline ({"path":"…"}), run_check ({"commandId":"test"|"lint"|"build"}), terminal ({"command":"…"}), update_tasks ({"tasks":[...]}), review_diff. Commands, checks and edits ask the user for approval first.]`
+              : `[You may read, search, edit and run commands inside these folders by emitting one fenced \`\`\`luke-actions block: {"actions":[{"tool":"write_file","path":"relative/file","content":"complete new content"}]}. Only relative paths inside the approved folders are accepted; anything outside is refused by the server. Tools: read_file, list_directory, write_file, apply_patch, create_file, search_code ({"pattern":"…"}), repo_map, find_symbol ({"name":"…"}), read_outline ({"path":"…"}), run_check ({"commandId":"<one of the ids listed as available>"}), terminal ({"command":"…"}), update_tasks ({"tasks":[...]}), review_diff. Commands, checks and edits ask the user for approval first.]`
           : `[These folders were approved for reading only. You may read and quote them; to change files the user must attach the folder again with editing allowed, or use Work Mode.]`;
-      chatFolderContext = [folderSections.join("\n\n").slice(0, MAX_DOCUMENT_CONTEXT_CHARS), permissionLine].filter(Boolean).join("\n\n");
+      chatFolderContext = [folderSections.join("\n\n").slice(0, MAX_DOCUMENT_CONTEXT_CHARS), permissionLine, checkPlanLine].filter(Boolean).join("\n\n");
     }
 
     const imageAttachments = sourceAttachments.filter(att => att.type === "image");
