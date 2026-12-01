@@ -104,6 +104,10 @@ const processMessageContent = (rawText, apiReasoning = "", enableThinking = true
 };
 
 const MAX_WORK_AGENT_ROUNDS = 6;
+// Path A caps a round's tool calls at eight (parseWorkActions slices to 8).
+// Native tool_calls get the same cap so a model that emits a runaway batch in
+// one reply cannot dispatch an unbounded list of actions.
+const MAX_TOOL_CALLS_PER_ROUND = 8;
 // Once a turn is archived, the model keeps this many messages (about three
 // exchanges) so it can still follow "do that again" without the whole
 // transcript. Everything older is read back from the archive on demand.
@@ -3221,9 +3225,11 @@ function TextChat({
       // Path B: when the backend returned structured tool_calls, those are the
       // actions — no text parsing needed. Path A (parseWorkActions) stays the
       // fallback whenever the model answered in prose or tool-calling is off.
-      const nativeActions = (nativeToolCalling && chatFolderTools && Array.isArray(response?.toolCalls) && response.toolCalls.length > 0)
+      const allNativeActions = (nativeToolCalling && chatFolderTools && Array.isArray(response?.toolCalls) && response.toolCalls.length > 0)
         ? response.toolCalls.map(toolCallToAction).filter((action) => action.tool)
         : [];
+      const nativeActions = allNativeActions.slice(0, MAX_TOOL_CALLS_PER_ROUND);
+      const droppedNativeCalls = Math.max(0, allNativeActions.length - nativeActions.length);
       const workActions = assistantMode === "work" || chatFolderTools
         ? [...nativeActions, ...(nativeActions.length > 0 ? [] : parseWorkActions(processed.content))]
         : [];
@@ -3253,7 +3259,8 @@ function TextChat({
         const toolResults = assistantMode === "work"
           ? await executeWorkActions(workActions)
           : await executeChatFolderActions(workActions);
-        const callSummary = summariseCalls(workActions);
+        const callSummary = summariseCalls(workActions)
+          + (droppedNativeCalls > 0 ? ` (+${droppedNativeCalls} more dropped to stay within the ${MAX_TOOL_CALLS_PER_ROUND}-call round limit)` : "");
         setMessageQueue((current) => [...current, {
           id: `work_agent_${Date.now()}_${agentRound + 1}`,
           text: assistantMode === "work"
