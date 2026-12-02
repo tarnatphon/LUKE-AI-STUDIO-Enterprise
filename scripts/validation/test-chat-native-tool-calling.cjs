@@ -253,6 +253,10 @@ function section(title) {
     /value\.failureSignals/.test(chat) && /failures:/.test(chat),
   );
   check(
+    "a check/terminal result shows the resolved command that ran",
+    /value\.command/.test(chat) && /\$\{value\.command\}: /.test(chat),
+  );
+  check(
     "the executor's no-path check includes list_directory (its path is optional)",
     /\["terminal", "run_check", "search_code", "repo_map", "find_symbol", "list_directory"\]\.includes\(tool\)/.test(chat),
   );

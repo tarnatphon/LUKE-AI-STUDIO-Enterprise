@@ -489,7 +489,8 @@ ${value.content}${note}`;
       const failures = Array.isArray(value.failureSignals) && value.failureSignals.length
         ? `failures:\n${value.failureSignals.map((signal) => `  ${signal}`).join("\n")}`
         : "";
-      return `${status}${note}${failures ? `\n${failures}` : ""}${output ? `\n${output}` : ""}`;
+      const command = typeof value.command === "string" && value.command ? `${value.command}: ` : "";
+      return `${command}${status}${note}${failures ? `\n${failures}` : ""}${output ? `\n${output}` : ""}`;
     }
     return renderValue(value);
   };
