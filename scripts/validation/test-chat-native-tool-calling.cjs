@@ -153,7 +153,7 @@ function section(title) {
   check(
     "the chat executor renders tool results as readable blocks, not a JSON dump",
     /function formatChatToolResults\(results\)/.test(chat)
-      && /return formatChatToolResults\(results\)\.slice\(0, MAX_WORK_TOOL_RESULT_CHARS\);/.test(chat),
+      && /return capChatToolResults\(formatChatToolResults\(results\), MAX_WORK_TOOL_RESULT_CHARS\);/.test(chat),
   );
   check(
     "the chat executor never returns a raw JSON workToolResults blob",
@@ -165,7 +165,7 @@ function section(title) {
         chat.indexOf("const sendMessage = async")
       );
       return /function formatChatToolResults\(results\)/.test(chat)
-        && /return formatChatToolResults\(\[\{ tool: "write_file"/.test(chat)
+        && /return capChatToolResults\(formatChatToolResults\(\[\{ tool: "write_file"/.test(chat)
         && !/return JSON\.stringify\(\{ workToolResults/.test(chatExec);
     })(),
   );
@@ -178,6 +178,12 @@ function section(title) {
   check(
     "the chat executor reads search hits (data.results), not just data.result",
     /result: data\.directory \|\| data\.file \|\| data\.results \|\| data\.result }\);/.test(chat),
+  );
+  check(
+    "readable tool-result output is capped at a block boundary with a truncation note",
+    /function capChatToolResults\(text, maxChars\)/.test(chat)
+      && /return capChatToolResults\(formatChatToolResults\(results\), MAX_WORK_TOOL_RESULT_CHARS\);/.test(chat)
+      && /more tool results truncated to stay within the message limit/.test(chat),
   );
   check(
     "TextChat falls back to Path A text parsing when tool-calling is off",

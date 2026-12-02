@@ -383,6 +383,21 @@ function formatChatToolResults(results) {
     .join("\n\n");
 }
 
+/**
+ * Cap a formatted tool-result string to a character budget. A raw slice can
+ * cut a block mid-output, leaving a dangling `- tool: ok` the reader mistakes
+ * for the end. Instead, cut at the last block boundary and append a clear
+ * truncation note so the model and the user both know more followed.
+ */
+function capChatToolResults(text, maxChars) {
+  const note = "\n[... more tool results truncated to stay within the message limit ...]";
+  if (typeof text !== "string" || text.length <= maxChars) return text;
+  const room = Math.max(0, maxChars - note.length);
+  const head = text.slice(0, room);
+  const cut = head.lastIndexOf("\n");
+  return `${cut > 0 ? head.slice(0, cut) : head}${note}`;
+}
+
 function ChatThinkingSection({ reasoning, timeElapsed, isComplete }) {
   const [isExpanded, setIsExpanded] = useState(true);
 
@@ -2470,7 +2485,7 @@ function TextChat({
   const executeChatFolderActions = async (actions) => {
     const folder = chatFolders.find((entry) => entry.canWrite) || chatFolders[0];
     if (!folder) {
-      return formatChatToolResults([{ tool: "write_file", ok: false, error: "No approved folder is attached to this chat." }]).slice(0, MAX_WORK_TOOL_RESULT_CHARS);
+      return capChatToolResults(formatChatToolResults([{ tool: "write_file", ok: false, error: "No approved folder is attached to this chat." }]), MAX_WORK_TOOL_RESULT_CHARS);
     }
     const results = [];
     const base = { conversationId: chatScope, root: folder.root, grantId: folder.grantId };
@@ -2586,7 +2601,7 @@ function TextChat({
         results.push({ index, tool, ok: false, path: filePath, error: error instanceof Error ? error.message : String(error) });
       }
     }
-    return formatChatToolResults(results).slice(0, MAX_WORK_TOOL_RESULT_CHARS);
+    return capChatToolResults(formatChatToolResults(results), MAX_WORK_TOOL_RESULT_CHARS);
   };
 
   const sendMessage = async (queuedItem = null, fromQueue = false) => {
