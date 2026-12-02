@@ -156,6 +156,20 @@ function section(title) {
       && /return formatChatToolResults\(results\)\.slice\(0, MAX_WORK_TOOL_RESULT_CHARS\);/.test(chat),
   );
   check(
+    "the chat executor never returns a raw JSON workToolResults blob",
+    (() => {
+      // Scope to executeChatFolderActions so the Work executor's allowed
+      // JSON return (a different, out-of-scope code path) does not trip it.
+      const chatExec = chat.slice(
+        chat.indexOf("const executeChatFolderActions = async (actions) => {"),
+        chat.indexOf("const sendMessage = async")
+      );
+      return /function formatChatToolResults\(results\)/.test(chat)
+        && /return formatChatToolResults\(\[\{ tool: "write_file"/.test(chat)
+        && !/return JSON\.stringify\(\{ workToolResults/.test(chatExec);
+    })(),
+  );
+  check(
     "TextChat falls back to Path A text parsing when tool-calling is off",
     /nativeToolCalling && chatFolderTools && Array\.isArray\(response\?\.toolCalls\)/.test(chat),
   );

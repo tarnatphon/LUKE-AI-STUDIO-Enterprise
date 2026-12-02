@@ -2470,7 +2470,7 @@ function TextChat({
   const executeChatFolderActions = async (actions) => {
     const folder = chatFolders.find((entry) => entry.canWrite) || chatFolders[0];
     if (!folder) {
-      return JSON.stringify({ workToolResults: [{ tool: "write_file", ok: false, error: "No approved folder is attached to this chat." }] });
+      return formatChatToolResults([{ tool: "write_file", ok: false, error: "No approved folder is attached to this chat." }]).slice(0, MAX_WORK_TOOL_RESULT_CHARS);
     }
     const results = [];
     const base = { conversationId: chatScope, root: folder.root, grantId: folder.grantId };
