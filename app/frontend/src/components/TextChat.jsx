@@ -104,6 +104,10 @@ const processMessageContent = (rawText, apiReasoning = "", enableThinking = true
 };
 
 const MAX_WORK_AGENT_ROUNDS = 6;
+// Path A caps a round's tool calls at eight (parseWorkActions slices to 8).
+// Native tool_calls get the same cap so a model that emits a runaway batch in
+// one reply cannot dispatch an unbounded list of actions.
+const MAX_TOOL_CALLS_PER_ROUND = 8;
 // Once a turn is archived, the model keeps this many messages (about three
 // exchanges) so it can still follow "do that again" without the whole
 // transcript. Everything older is read back from the archive on demand.
@@ -319,6 +323,29 @@ function toolCallToAction(call) {
     args = {};
   }
   return { tool: String(fn.name || ""), ...args };
+}
+
+/**
+ * One-line summary of the tools an agent round called, so the user can see what
+ * the agent did rather than only the results. Each call renders as
+ * `tool(primary-arg)` — the path, command, pattern or id that identifies it.
+ */
+function summariseCalls(actions) {
+  return (Array.isArray(actions) ? actions : [])
+    .map((action) => {
+      const tool = String(action?.tool || "");
+      if (!tool) return "";
+      let detail = "";
+      if (tool === "terminal") detail = String(action.command || "").slice(0, 80);
+      else if (tool === "run_check") detail = String(action.commandId || "");
+      else if (tool === "search_code") detail = String(action.pattern || action.query || "").slice(0, 60);
+      else if (tool === "find_symbol") detail = String(action.name || action.symbol || "");
+      else if (tool === "list_directory") detail = String(action.path || "").slice(0, 60) || ".";
+      else detail = String(action.path || "").slice(0, 80);
+      return detail ? `${tool}(${detail})` : tool;
+    })
+    .filter(Boolean)
+    .join(", ");
 }
 
 function ChatThinkingSection({ reasoning, timeElapsed, isComplete }) {
@@ -3198,9 +3225,11 @@ function TextChat({
       // Path B: when the backend returned structured tool_calls, those are the
       // actions — no text parsing needed. Path A (parseWorkActions) stays the
       // fallback whenever the model answered in prose or tool-calling is off.
-      const nativeActions = (nativeToolCalling && chatFolderTools && Array.isArray(response?.toolCalls) && response.toolCalls.length > 0)
+      const allNativeActions = (nativeToolCalling && chatFolderTools && Array.isArray(response?.toolCalls) && response.toolCalls.length > 0)
         ? response.toolCalls.map(toolCallToAction).filter((action) => action.tool)
         : [];
+      const nativeActions = allNativeActions.slice(0, MAX_TOOL_CALLS_PER_ROUND);
+      const droppedNativeCalls = Math.max(0, allNativeActions.length - nativeActions.length);
       const workActions = assistantMode === "work" || chatFolderTools
         ? [...nativeActions, ...(nativeActions.length > 0 ? [] : parseWorkActions(processed.content))]
         : [];
@@ -3230,11 +3259,28 @@ function TextChat({
         const toolResults = assistantMode === "work"
           ? await executeWorkActions(workActions)
           : await executeChatFolderActions(workActions);
+        const callSummary = summariseCalls(workActions)
+          + (droppedNativeCalls > 0 ? ` (+${droppedNativeCalls} more dropped to stay within the ${MAX_TOOL_CALLS_PER_ROUND}-call round limit)` : "");
         setMessageQueue((current) => [...current, {
           id: `work_agent_${Date.now()}_${agentRound + 1}`,
           text: assistantMode === "work"
-            ? `[Automatic Work tool results — continue the task without asking me to copy or paste anything.]\n${toolResults}`
-            : `[Approved folder tool results — carry on and finish the task. Only files inside the approved folder can be touched.]\n${toolResults}`,
+            ? `[Work tools called: ${callSummary}]\n[Automatic Work tool results — continue the task without asking me to copy or paste anything.]\n${toolResults}`
+            : `[Folder tools called: ${callSummary}]\n[Approved folder tool results — carry on and finish the task. Only files inside the approved folder can be touched.]\n${toolResults}`,
+          attachments: [],
+          baseMessages: finalMessages,
+          preserveComposer: true,
+          agentRound: agentRound + 1,
+        }]);
+      } else if (workActions.length > 0 && agentRound >= MAX_WORK_AGENT_ROUNDS) {
+        // The model still asked for tools on the final round, but the run is
+        // capped to stop it looping forever. Never drop the request silently:
+        // say why the tools were not run, so the model and the user both know
+        // the run stopped at the limit rather than finishing on its own.
+        setMessageQueue((current) => [...current, {
+          id: `work_agent_cap_${Date.now()}`,
+          text: assistantMode === "work"
+            ? `[The autonomous Work run hit its tool-round limit (${MAX_WORK_AGENT_ROUNDS}). The ${workActions.length} tool call(s) in that reply were not run, so the task may be incomplete. Ask me to continue, or start a fresh run.]`
+            : `[The chat tool run hit its round limit (${MAX_WORK_AGENT_ROUNDS}). The ${workActions.length} tool call(s) in that reply were not run, so the task may be incomplete. Ask me to continue, or attach the folder again to start fresh.]`,
           attachments: [],
           baseMessages: finalMessages,
           preserveComposer: true,

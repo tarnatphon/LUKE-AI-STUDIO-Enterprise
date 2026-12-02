@@ -132,6 +132,25 @@ function section(title) {
       && /: await executeChatFolderActions\(workActions\);/.test(chat),
   );
   check(
+    "TextChat surfaces a notice when tool calls are dropped at the round cap (no silent drop)",
+    /else if \(workActions\.length > 0 && agentRound >= MAX_WORK_AGENT_ROUNDS\)/.test(chat)
+      && /hit its round limit \(/.test(chat)
+      && /were not run/.test(chat),
+  );
+  check(
+    "TextChat shows which tools the agent called before the results",
+    /function summariseCalls\(actions\)/.test(chat)
+      && /const callSummary = summariseCalls\(workActions\)/.test(chat)
+      && /Folder tools called: \$\{callSummary\}/.test(chat)
+      && /Work tools called: \$\{callSummary\}/.test(chat),
+  );
+  check(
+    "TextChat caps native tool calls per round to match Path A's eight-call cap",
+    /const MAX_TOOL_CALLS_PER_ROUND = 8;/.test(chat)
+      && /const nativeActions = allNativeActions\.slice\(0, MAX_TOOL_CALLS_PER_ROUND\);/.test(chat)
+      && /droppedNativeCalls/.test(chat),
+  );
+  check(
     "TextChat falls back to Path A text parsing when tool-calling is off",
     /nativeToolCalling && chatFolderTools && Array\.isArray\(response\?\.toolCalls\)/.test(chat),
   );
