@@ -241,6 +241,10 @@ function section(title) {
     /\["terminal", "run_check", "search_code", "repo_map", "find_symbol", "list_directory"\]\.includes\(tool\)/.test(chat),
   );
   check(
+    "read_file shows the document source format when present",
+    /value\.sourceFormat/.test(chat) && /sourceFormat\} document/.test(chat),
+  );
+  check(
     "TextChat falls back to Path A text parsing when tool-calling is off",
     /nativeToolCalling && chatFolderTools && Array\.isArray\(response\?\.toolCalls\)/.test(chat),
   );

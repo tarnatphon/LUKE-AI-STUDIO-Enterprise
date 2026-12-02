@@ -377,10 +377,11 @@ function formatChatToolResults(results) {
       if (typeof value === "string") return value;
       if (typeof value === "object" && typeof value.content === "string") {
         const meta = [value.filePath, `${value.size ?? "?"} bytes`].filter(Boolean).join(" — ");
+        const fmt = value.sourceFormat ? ` (${value.sourceFormat} document)` : "";
         const note = value.truncated
           ? "\n[file content was truncated by the server; use read_outline for its structure or read a smaller file]"
           : "";
-        return `${meta}
+        return `${meta}${fmt}
 ${value.content}${note}`;
       }
       return renderValue(value);
