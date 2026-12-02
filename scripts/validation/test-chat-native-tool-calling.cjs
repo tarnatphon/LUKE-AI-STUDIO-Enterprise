@@ -249,6 +249,10 @@ function section(title) {
     /value\.exactMatch === false/.test(chat) && /no exact match; showing partial matches/.test(chat),
   );
   check(
+    "a timed-out terminal command shows the server's recovery hint",
+    /value\.hint/.test(chat) && /note \+=/.test(chat) && /value\.hint/.test(chat),
+  );
+  check(
     "TextChat falls back to Path A text parsing when tool-calling is off",
     /nativeToolCalling && chatFolderTools && Array\.isArray\(response\?\.toolCalls\)/.test(chat),
   );

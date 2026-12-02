@@ -458,6 +458,7 @@ ${value.content}${note}`;
       if (value.timedOut) {
         status = "timed out";
         note = ` [killed after ${value.durationMs ?? "?"}ms; the output below is what was printed before the kill]`;
+        if (value.hint) note += `\n${value.hint}`;
       } else if (value.signal) {
         status = `killed by ${value.signal}`;
         note = value.durationMs != null ? ` (after ${value.durationMs}ms)` : "";
