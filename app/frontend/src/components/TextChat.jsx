@@ -402,10 +402,22 @@ ${value.content}${note}`;
       return `${body}${body && limitNote ? "\n" : ""}${limitNote}`.trim();
     }
     if (tool === "repo_map" && typeof value === "object" && typeof value.map === "string") {
-      const entryPoints = Array.isArray(value.entryPoints) && value.entryPoints.length
-        ? `Entry points: ${value.entryPoints.join(", ")}`
-        : "";
-      return `${entryPoints}${entryPoints ? "\n" : ""}${value.map}`;
+      const lines = [];
+      if (value.summary && typeof value.summary === "object") {
+        const summary = value.summary;
+        const langs = Array.isArray(summary.languages) && summary.languages.length
+          ? `, ${summary.languages.map((language) => `${language.language} ×${language.count}`).join(", ")}`
+          : "";
+        lines.push(`${summary.fileCount ?? "?"} file(s), ${summary.totalBytes ?? "?"} bytes${langs}`);
+      }
+      if (Array.isArray(value.entryPoints) && value.entryPoints.length) {
+        lines.push(`Entry points: ${value.entryPoints.join(", ")}`);
+      }
+      lines.push(value.map);
+      if (value.truncated) {
+        lines.push("[repo map truncated; raise the limit or use list_directory for more]");
+      }
+      return lines.join("\n");
     }
     if (tool === "find_symbol" && typeof value === "object") {
       const lines = [];

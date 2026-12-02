@@ -220,6 +220,10 @@ function section(title) {
       && /value\.lines \? `\$\{value\.lines\} lines`/.test(chat),
   );
   check(
+    "repo_map shows its summary and flags a truncated map",
+    /value\.summary/.test(chat) && /value\.truncated/.test(chat),
+  );
+  check(
     "a search that hits its limit tells the model more matches may exist",
     /count: found\.count,/.test(serve)
       && /limitReached: found\.limitReached,/.test(serve)
