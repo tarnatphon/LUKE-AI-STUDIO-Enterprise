@@ -204,6 +204,12 @@ function section(title) {
       && /do not repeat the exact same call/.test(chat),
   );
   check(
+    "a timed-out run_check/terminal renders a clear timeout status",
+    /value\.timedOut/.test(chat)
+      && /"timed out"/.test(chat)
+      && /killed after/.test(chat),
+  );
+  check(
     "TextChat falls back to Path A text parsing when tool-calling is off",
     /nativeToolCalling && chatFolderTools && Array\.isArray\(response\?\.toolCalls\)/.test(chat),
   );

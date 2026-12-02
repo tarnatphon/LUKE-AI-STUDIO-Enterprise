@@ -435,11 +435,16 @@ ${value.content}${note}`;
       if (value.saved) return `${value.created ? "created" : "patched"} ${value.path ?? ""} (${value.applied?.length ?? 0} edit(s), ${value.bytes ?? "?"} bytes)`.trim();
     }
     if ((tool === "run_check" || tool === "terminal") && typeof value === "object") {
-      const status = tool === "run_check"
-        ? (value.passed ? "passed" : `exit ${value.exitCode ?? "?"}`)
-        : `exit ${value.exitCode ?? "?"}`;
+      const status = value.timedOut
+        ? "timed out"
+        : tool === "run_check"
+          ? (value.passed ? "passed" : `exit ${value.exitCode ?? "?"}`)
+          : `exit ${value.exitCode ?? "?"}`;
+      const note = value.timedOut
+        ? ` [killed after ${value.durationMs ?? "?"}ms; the output below is what was printed before the kill]`
+        : "";
       const output = typeof value.output === "string" ? value.output : "";
-      return `${status}${output ? `\n${output}` : ""}`;
+      return `${status}${note}${output ? `\n${output}` : ""}`;
     }
     return renderValue(value);
   };
