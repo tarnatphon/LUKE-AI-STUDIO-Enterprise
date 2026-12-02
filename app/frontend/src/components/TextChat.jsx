@@ -369,7 +369,7 @@ function formatChatToolResults(results) {
   };
   return (Array.isArray(results) ? results : [])
     .map((r) => {
-      const target = r.path || r.command || r.commandId || "";
+      const target = r.target || r.path || r.command || r.commandId || "";
       const head = `- ${r.tool}${target ? ` (${target})` : ""}: ${r.ok ? "ok" : "failed"}`;
       if (!r.ok) return `${head} — ${r.error || "no detail"}`;
       if (r.tool === "update_tasks") return `${head} — ${r.tasks ?? 0} task(s) updated`;
@@ -2576,7 +2576,12 @@ function TextChat({
           data = await response.json();
         }
         if (!response.ok) throw new Error(data.error || `${tool} failed.`);
-        results.push({ index, tool, ok: true, path: filePath, command: action.command, result: data.directory || data.file || data.result });
+        const resultTarget = tool === "terminal" ? action.command
+          : tool === "run_check" ? action.commandId
+          : tool === "search_code" ? (action.pattern || action.query)
+          : tool === "find_symbol" ? (action.name || action.symbol)
+          : filePath;
+        results.push({ index, tool, ok: true, path: filePath, command: action.command, target: String(resultTarget || ""), result: data.directory || data.file || data.result });
       } catch (error) {
         results.push({ index, tool, ok: false, path: filePath, error: error instanceof Error ? error.message : String(error) });
       }

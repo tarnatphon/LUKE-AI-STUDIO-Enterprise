@@ -170,6 +170,12 @@ function section(title) {
     })(),
   );
   check(
+    "readable tool-result blocks carry a per-call target (query/name/command)",
+    /const target = r\.target \|\| r\.path \|\| r\.command \|\| r\.commandId/.test(chat)
+      && /const resultTarget = tool === "terminal"/.test(chat)
+      && /target: String\(resultTarget \|\| ""\)/.test(chat),
+  );
+  check(
     "TextChat falls back to Path A text parsing when tool-calling is off",
     /nativeToolCalling && chatFolderTools && Array\.isArray\(response\?\.toolCalls\)/.test(chat),
   );
