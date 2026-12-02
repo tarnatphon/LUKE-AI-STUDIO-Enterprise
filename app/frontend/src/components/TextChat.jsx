@@ -481,7 +481,10 @@ ${value.content}${note}`;
         note = value.durationMs != null ? ` (${value.durationMs}ms)` : "";
       }
       const output = typeof value.output === "string" ? value.output : "";
-      return `${status}${note}${output ? `\n${output}` : ""}`;
+      const failures = Array.isArray(value.failureSignals) && value.failureSignals.length
+        ? `failures:\n${value.failureSignals.map((signal) => `  ${signal}`).join("\n")}`
+        : "";
+      return `${status}${note}${failures ? `\n${failures}` : ""}${output ? `\n${output}` : ""}`;
     }
     return renderValue(value);
   };

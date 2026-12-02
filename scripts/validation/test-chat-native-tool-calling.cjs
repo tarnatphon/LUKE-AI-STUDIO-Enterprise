@@ -241,6 +241,10 @@ function section(title) {
       && /value\.durationMs != null/.test(chat),
   );
   check(
+    "a failed check shows the server's extracted failure signals",
+    /value\.failureSignals/.test(chat) && /failures:/.test(chat),
+  );
+  check(
     "the executor's no-path check includes list_directory (its path is optional)",
     /\["terminal", "run_check", "search_code", "repo_map", "find_symbol", "list_directory"\]\.includes\(tool\)/.test(chat),
   );
