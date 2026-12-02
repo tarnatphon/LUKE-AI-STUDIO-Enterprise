@@ -449,14 +449,20 @@ ${value.content}${note}`;
       }
     }
     if ((tool === "run_check" || tool === "terminal") && typeof value === "object") {
-      const status = value.timedOut
-        ? "timed out"
-        : tool === "run_check"
+      let status;
+      let note = "";
+      if (value.timedOut) {
+        status = "timed out";
+        note = ` [killed after ${value.durationMs ?? "?"}ms; the output below is what was printed before the kill]`;
+      } else if (value.signal) {
+        status = `killed by ${value.signal}`;
+        note = value.durationMs != null ? ` (after ${value.durationMs}ms)` : "";
+      } else {
+        status = tool === "run_check"
           ? (value.passed ? "passed" : `exit ${value.exitCode ?? "?"}`)
           : `exit ${value.exitCode ?? "?"}`;
-      const note = value.timedOut
-        ? ` [killed after ${value.durationMs ?? "?"}ms; the output below is what was printed before the kill]`
-        : "";
+        note = value.durationMs != null ? ` (${value.durationMs}ms)` : "";
+      }
       const output = typeof value.output === "string" ? value.output : "";
       return `${status}${note}${output ? `\n${output}` : ""}`;
     }

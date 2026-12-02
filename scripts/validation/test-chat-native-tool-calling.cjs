@@ -232,6 +232,11 @@ function section(title) {
       && /\$\{value\.linesBefore\} -> \$\{value\.linesAfter\} lines/.test(chat),
   );
   check(
+    "a signal-killed check shows the signal and the duration is surfaced",
+    /killed by \$\{value\.signal\}/.test(chat)
+      && /value\.durationMs != null/.test(chat),
+  );
+  check(
     "TextChat falls back to Path A text parsing when tool-calling is off",
     /nativeToolCalling && chatFolderTools && Array\.isArray\(response\?\.toolCalls\)/.test(chat),
   );
