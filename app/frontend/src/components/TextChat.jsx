@@ -457,7 +457,10 @@ ${value.content}${note}`;
       if (lines.length) return lines.join("\n");
     }
     if (tool === "write_file" && typeof value === "object") {
-      if (value.saved) return `saved ${value.filePath ?? ""} (${value.bytes ?? "?"} bytes)`.trim();
+      if (value.saved) {
+        const mtime = value.modifiedAt ? `, modified ${value.modifiedAt}` : "";
+        return `saved ${value.filePath ?? ""} (${value.bytes ?? "?"} bytes${mtime})`.trim();
+      }
       if (value.message) return value.message;
     }
     if ((tool === "apply_patch" || tool === "create_file") && typeof value === "object") {
@@ -466,7 +469,8 @@ ${value.content}${note}`;
         const lines = (value.linesBefore != null && value.linesAfter != null)
           ? `, ${value.linesBefore} -> ${value.linesAfter} lines`
           : "";
-        return `${value.created ? "created" : "patched"} ${value.path ?? ""} (${value.applied?.length ?? 0} edit(s), ${value.bytes ?? "?"} bytes${lines})`.trim();
+        const mtime = value.modifiedAt ? `, modified ${value.modifiedAt}` : "";
+        return `${value.created ? "created" : "patched"} ${value.path ?? ""} (${value.applied?.length ?? 0} edit(s), ${value.bytes ?? "?"} bytes${lines}${mtime})`.trim();
       }
     }
     if ((tool === "run_check" || tool === "terminal") && typeof value === "object") {

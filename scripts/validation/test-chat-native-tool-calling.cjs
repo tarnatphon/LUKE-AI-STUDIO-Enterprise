@@ -244,6 +244,10 @@ function section(title) {
       && /\$\{value\.linesBefore\} -> \$\{value\.linesAfter\} lines/.test(chat),
   );
   check(
+    "a write/patch result shows the new modification time",
+    /value\.modifiedAt \? `, modified \$\{value\.modifiedAt\}`/.test(chat),
+  );
+  check(
     "a signal-killed check shows the signal and the duration is surfaced",
     /killed by \$\{value\.signal\}/.test(chat)
       && /value\.durationMs != null/.test(chat),
