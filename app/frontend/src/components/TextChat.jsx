@@ -441,7 +441,12 @@ ${value.content}${note}`;
     }
     if ((tool === "apply_patch" || tool === "create_file") && typeof value === "object") {
       if (value.changed === false && value.message) return value.message;
-      if (value.saved) return `${value.created ? "created" : "patched"} ${value.path ?? ""} (${value.applied?.length ?? 0} edit(s), ${value.bytes ?? "?"} bytes)`.trim();
+      if (value.saved) {
+        const lines = (value.linesBefore != null && value.linesAfter != null)
+          ? `, ${value.linesBefore} -> ${value.linesAfter} lines`
+          : "";
+        return `${value.created ? "created" : "patched"} ${value.path ?? ""} (${value.applied?.length ?? 0} edit(s), ${value.bytes ?? "?"} bytes${lines})`.trim();
+      }
     }
     if ((tool === "run_check" || tool === "terminal") && typeof value === "object") {
       const status = value.timedOut

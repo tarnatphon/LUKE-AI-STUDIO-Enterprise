@@ -227,6 +227,11 @@ function section(title) {
       && /the search limit was reached, so more may exist/.test(chat),
   );
   check(
+    "a patch result shows the net line change (linesBefore -> linesAfter)",
+    /value\.linesBefore != null && value\.linesAfter != null/.test(chat)
+      && /\$\{value\.linesBefore\} -> \$\{value\.linesAfter\} lines/.test(chat),
+  );
+  check(
     "TextChat falls back to Path A text parsing when tool-calling is off",
     /nativeToolCalling && chatFolderTools && Array\.isArray\(response\?\.toolCalls\)/.test(chat),
   );
