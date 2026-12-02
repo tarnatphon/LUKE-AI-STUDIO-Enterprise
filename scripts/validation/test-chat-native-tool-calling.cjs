@@ -231,6 +231,10 @@ function section(title) {
       && /the search limit was reached, so more may exist/.test(chat),
   );
   check(
+    "a search reports how many files were searched",
+    /filesIndexed: data\.filesIndexed/.test(chat) && /searched \$\{value\.filesIndexed\} file\(s\)/.test(chat),
+  );
+  check(
     "a patch result shows the net line change (linesBefore -> linesAfter)",
     /value\.linesBefore != null && value\.linesAfter != null/.test(chat)
       && /\$\{value\.linesBefore\} -> \$\{value\.linesAfter\} lines/.test(chat),

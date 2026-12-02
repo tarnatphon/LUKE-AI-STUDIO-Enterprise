@@ -396,10 +396,14 @@ ${value.content}${note}`;
       const body = hits
         .map((hit) => (hit && hit.file ? `${hit.file}:${hit.line ?? "?"} — ${hit.text ?? ""}` : renderValue(hit)))
         .join("\n");
-      const limitNote = !Array.isArray(value) && value.limitReached
-        ? `\n[${value.count ?? hits.length} match(es) shown; the search limit was reached, so more may exist — narrow the pattern to see them]`
+      const scopeNote = !Array.isArray(value) && typeof value.filesIndexed === "number" && value.filesIndexed > 0
+        ? `searched ${value.filesIndexed} file(s)`
         : "";
-      return `${body}${body && limitNote ? "\n" : ""}${limitNote}`.trim();
+      const limitNote = !Array.isArray(value) && value.limitReached
+        ? `${value.count ?? hits.length} match(es) shown; the search limit was reached, so more may exist — narrow the pattern to see them`
+        : "";
+      const notes = [scopeNote, limitNote].filter(Boolean).join("; ");
+      return `${body}${body && notes ? "\n" : ""}${notes ? `[${notes}]` : ""}`.trim();
     }
     if (tool === "repo_map" && typeof value === "object" && typeof value.map === "string") {
       const lines = [];
@@ -2718,7 +2722,7 @@ function TextChat({
           : tool === "find_symbol" ? (action.name || action.symbol)
           : filePath;
         const resultValue = tool === "search_code"
-          ? { hits: data.results, count: data.count, limitReached: data.limitReached }
+          ? { hits: data.results, count: data.count, limitReached: data.limitReached, filesIndexed: data.filesIndexed }
           : (data.directory || data.file || data.results || data.result);
         results.push({ index, tool, ok: true, path: filePath, command: action.command, target: String(resultTarget || ""), result: resultValue });
       } catch (error) {
