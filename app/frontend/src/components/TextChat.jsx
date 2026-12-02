@@ -367,13 +367,86 @@ function formatChatToolResults(results) {
     if (typeof value === "object") return JSON.stringify(value, null, 2);
     return String(value);
   };
+  // Render each tool's result in its readable form rather than a JSON envelope.
+  // The server returns structured objects whose meaningful content is already
+  // text (file content, a pre-formatted map, directory entries, search hits);
+  // JSON-stringifying the whole object would bury that text in escaping.
+  const renderToolDetail = (tool, value) => {
+    if (value == null) return "";
+    if (tool === "read_file" || tool === "review_diff") {
+      if (typeof value === "string") return value;
+      if (typeof value === "object" && typeof value.content === "string") {
+        const meta = [value.filePath, `${value.size ?? "?"} bytes`].filter(Boolean).join(" — ");
+        return `${meta}
+${value.content}`;
+      }
+      return renderValue(value);
+    }
+    if (tool === "list_directory" && typeof value === "object" && Array.isArray(value.entries)) {
+      return value.entries
+        .map((entry) => (entry && entry.isDirectory ? `${entry.name}/` : (entry?.name ?? String(entry))))
+        .join("\n");
+    }
+    if (tool === "search_code" && Array.isArray(value)) {
+      return value
+        .map((hit) => (hit && hit.file ? `${hit.file}:${hit.line ?? "?"} — ${hit.text ?? ""}` : renderValue(hit)))
+        .join("\n");
+    }
+    if (tool === "repo_map" && typeof value === "object" && typeof value.map === "string") {
+      return value.map;
+    }
+    if (tool === "find_symbol" && typeof value === "object") {
+      const lines = [];
+      if (Array.isArray(value.definitions) && value.definitions.length) {
+        lines.push("definitions:");
+        for (const def of value.definitions) {
+          lines.push(`  ${def?.file ?? "?"}:${def?.line ?? "?"} — ${[def?.kind, def?.name].filter(Boolean).join(" ")}`.trimEnd());
+        }
+      }
+      if (Array.isArray(value.usages) && value.usages.length) {
+        lines.push("usages:");
+        for (const use of value.usages) lines.push(`  ${use?.file ?? "?"}:${use?.line ?? "?"} — ${use?.text ?? ""}`);
+      }
+      if (lines.length) return lines.join("\n");
+    }
+    if (tool === "read_outline" && typeof value === "object") {
+      const lines = [];
+      if (Array.isArray(value.symbols) && value.symbols.length) {
+        lines.push("symbols:");
+        for (const symbol of value.symbols) {
+          lines.push(`  ${[symbol?.kind, symbol?.name].filter(Boolean).join(" ")}${symbol?.line ? ` (line ${symbol.line})` : ""}`.trimEnd());
+        }
+      }
+      if (Array.isArray(value.imports) && value.imports.length) {
+        lines.push("imports:");
+        for (const imp of value.imports) lines.push(`  ${typeof imp === "string" ? imp : renderValue(imp)}`);
+      }
+      if (lines.length) return lines.join("\n");
+    }
+    if (tool === "write_file" && typeof value === "object") {
+      if (value.saved) return `saved ${value.filePath ?? ""} (${value.bytes ?? "?"} bytes)`.trim();
+      if (value.message) return value.message;
+    }
+    if ((tool === "apply_patch" || tool === "create_file") && typeof value === "object") {
+      if (value.changed === false && value.message) return value.message;
+      if (value.saved) return `${value.created ? "created" : "patched"} ${value.path ?? ""} (${value.applied?.length ?? 0} edit(s), ${value.bytes ?? "?"} bytes)`.trim();
+    }
+    if ((tool === "run_check" || tool === "terminal") && typeof value === "object") {
+      const status = tool === "run_check"
+        ? (value.passed ? "passed" : `exit ${value.exitCode ?? "?"}`)
+        : `exit ${value.exitCode ?? "?"}`;
+      const output = typeof value.output === "string" ? value.output : "";
+      return `${status}${output ? `\n${output}` : ""}`;
+    }
+    return renderValue(value);
+  };
   return (Array.isArray(results) ? results : [])
     .map((r) => {
       const target = r.target || r.path || r.command || r.commandId || "";
       const head = `- ${r.tool}${target ? ` (${target})` : ""}: ${r.ok ? "ok" : "failed"}`;
       if (!r.ok) return `${head} — ${r.error || "no detail"}`;
       if (r.tool === "update_tasks") return `${head} — ${r.tasks ?? 0} task(s) updated`;
-      const detail = renderValue(r.result).trim();
+      const detail = renderToolDetail(r.tool, r.result).trim();
       if (!detail) return head;
       const clipped = detail.length > perResultCap
         ? `${detail.slice(0, perResultCap)}\n[... output truncated, ${detail.length - perResultCap} more characters ...]`

@@ -186,6 +186,14 @@ function section(title) {
       && /more tool results truncated to stay within the message limit/.test(chat),
   );
   check(
+    "readable blocks render each tool's result as text, not a JSON envelope",
+    /const renderToolDetail = \(tool, value\) => \{/.test(chat)
+      && /typeof value\.content === "string"/.test(chat)
+      && /typeof value\.map === "string"/.test(chat)
+      && /Array\.isArray\(value\.entries\)/.test(chat)
+      && /hit\.file/.test(chat),
+  );
+  check(
     "TextChat falls back to Path A text parsing when tool-calling is off",
     /nativeToolCalling && chatFolderTools && Array\.isArray\(response\?\.toolCalls\)/.test(chat),
   );
