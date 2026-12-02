@@ -265,6 +265,10 @@ function section(title) {
     /value\.sourceFormat/.test(chat) && /sourceFormat\} document/.test(chat),
   );
   check(
+    "read_file shows the file's modification time when present",
+    /value\.modifiedAt/.test(chat) && /modified \$\{value\.modifiedAt\}/.test(chat),
+  );
+  check(
     "find_symbol flags when only partial matches were found",
     /value\.exactMatch === false/.test(chat) && /no exact match; showing partial matches/.test(chat),
   );
