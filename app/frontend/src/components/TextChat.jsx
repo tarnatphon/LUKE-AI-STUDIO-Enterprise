@@ -2620,7 +2620,7 @@ function TextChat({
         continue;
       }
       // Path-based tools need a path relative to the approved folder.
-      if (!["terminal", "run_check", "search_code", "repo_map", "find_symbol"].includes(tool) && !filePath) {
+      if (!["terminal", "run_check", "search_code", "repo_map", "find_symbol", "list_directory"].includes(tool) && !filePath) {
         results.push({ index, tool, ok: false, error: "A path relative to the approved folder is required." });
         continue;
       }

@@ -237,6 +237,10 @@ function section(title) {
       && /value\.durationMs != null/.test(chat),
   );
   check(
+    "the executor's no-path check includes list_directory (its path is optional)",
+    /\["terminal", "run_check", "search_code", "repo_map", "find_symbol", "list_directory"\]\.includes\(tool\)/.test(chat),
+  );
+  check(
     "TextChat falls back to Path A text parsing when tool-calling is off",
     /nativeToolCalling && chatFolderTools && Array\.isArray\(response\?\.toolCalls\)/.test(chat),
   );
@@ -315,6 +319,10 @@ function section(title) {
     "write_file requires path and content",
     writable.find((t) => t.function.name === "write_file").function.parameters.properties.path?.required === true
       && writable.find((t) => t.function.name === "write_file").function.parameters.properties.content?.required === true,
+  );
+  check(
+    "list_directory's path is optional (omit to list the root)",
+    readOnly.find((t) => t.function.name === "list_directory").function.parameters.properties.path?.required !== true,
   );
 
   const applyPatch = writable.find((t) => t.function.name === "apply_patch");
