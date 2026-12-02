@@ -245,6 +245,10 @@ function section(title) {
     /value\.sourceFormat/.test(chat) && /sourceFormat\} document/.test(chat),
   );
   check(
+    "find_symbol flags when only partial matches were found",
+    /value\.exactMatch === false/.test(chat) && /no exact match; showing partial matches/.test(chat),
+  );
+  check(
     "TextChat falls back to Path A text parsing when tool-calling is off",
     /nativeToolCalling && chatFolderTools && Array\.isArray\(response\?\.toolCalls\)/.test(chat),
   );

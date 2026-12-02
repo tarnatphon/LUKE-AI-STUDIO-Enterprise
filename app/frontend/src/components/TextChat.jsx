@@ -409,6 +409,9 @@ ${value.content}${note}`;
     }
     if (tool === "find_symbol" && typeof value === "object") {
       const lines = [];
+      if (value.exactMatch === false) {
+        lines.push("no exact match; showing partial matches");
+      }
       if (Array.isArray(value.definitions) && value.definitions.length) {
         lines.push("definitions:");
         for (const def of value.definitions) {
