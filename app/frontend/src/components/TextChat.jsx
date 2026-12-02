@@ -347,6 +347,41 @@ function summariseCalls(actions) {
     .filter(Boolean)
     .join(", ");
 }
+/**
+ * Render a chat folder tool round's results as readable blocks instead of a
+ * raw JSON blob. Each call becomes `- tool(target): ok|failed` followed by its
+ * actual output — the model still sees the file contents, search hits and
+ * command output it needs to carry on, but the user reads structured text
+ * rather than a JSON dump.
+ */
+function formatChatToolResults(results) {
+  const perResultCap = 4000;
+  const renderValue = (value) => {
+    if (value == null) return "";
+    if (typeof value === "string") return value;
+    if (Array.isArray(value)) {
+      return value
+        .map((item) => (typeof item === "string" ? item : JSON.stringify(item)))
+        .join("\n");
+    }
+    if (typeof value === "object") return JSON.stringify(value, null, 2);
+    return String(value);
+  };
+  return (Array.isArray(results) ? results : [])
+    .map((r) => {
+      const target = r.path || r.command || r.commandId || "";
+      const head = `- ${r.tool}${target ? ` (${target})` : ""}: ${r.ok ? "ok" : "failed"}`;
+      if (!r.ok) return `${head} — ${r.error || "no detail"}`;
+      if (r.tool === "update_tasks") return `${head} — ${r.tasks ?? 0} task(s) updated`;
+      const detail = renderValue(r.result).trim();
+      if (!detail) return head;
+      const clipped = detail.length > perResultCap
+        ? `${detail.slice(0, perResultCap)}\n[... output truncated, ${detail.length - perResultCap} more characters ...]`
+        : detail;
+      return `${head}\n${clipped}`;
+    })
+    .join("\n\n");
+}
 
 function ChatThinkingSection({ reasoning, timeElapsed, isComplete }) {
   const [isExpanded, setIsExpanded] = useState(true);
@@ -2546,7 +2581,7 @@ function TextChat({
         results.push({ index, tool, ok: false, path: filePath, error: error instanceof Error ? error.message : String(error) });
       }
     }
-    return JSON.stringify({ workToolResults: results }, null, 2).slice(0, MAX_WORK_TOOL_RESULT_CHARS);
+    return formatChatToolResults(results).slice(0, MAX_WORK_TOOL_RESULT_CHARS);
   };
 
   const sendMessage = async (queuedItem = null, fromQueue = false) => {

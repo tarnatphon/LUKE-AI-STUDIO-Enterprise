@@ -151,6 +151,11 @@ function section(title) {
       && /droppedNativeCalls/.test(chat),
   );
   check(
+    "the chat executor renders tool results as readable blocks, not a JSON dump",
+    /function formatChatToolResults\(results\)/.test(chat)
+      && /return formatChatToolResults\(results\)\.slice\(0, MAX_WORK_TOOL_RESULT_CHARS\);/.test(chat),
+  );
+  check(
     "TextChat falls back to Path A text parsing when tool-calling is off",
     /nativeToolCalling && chatFolderTools && Array\.isArray\(response\?\.toolCalls\)/.test(chat),
   );
