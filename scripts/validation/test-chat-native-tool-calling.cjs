@@ -210,6 +210,11 @@ function section(title) {
       && /killed after/.test(chat),
   );
   check(
+    "the chat folder path is told its tool-round budget like Work Mode",
+    /\(assistantMode === "work" \|\| chatFolders\.length > 0\)/.test(chat)
+      && /This run is on tool round \$\{agentRound\} of \$\{MAX_WORK_AGENT_ROUNDS\}/.test(chat),
+  );
+  check(
     "TextChat falls back to Path A text parsing when tool-calling is off",
     /nativeToolCalling && chatFolderTools && Array\.isArray\(response\?\.toolCalls\)/.test(chat),
   );

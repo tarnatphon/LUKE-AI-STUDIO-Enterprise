@@ -2907,12 +2907,14 @@ function TextChat({
     }
     const volatileContext = [
       visionInstruction,
-      assistantMode === "work"
+      (assistantMode === "work" || chatFolders.length > 0)
         ? [
-            checkCommands.length
-              ? `Verification commands available in this project: ${checkCommands.map((entry) => `${entry.id} (${entry.label})`).join(", ")}.`
-              : "No test, lint or build command was detected in this project, so say so instead of inventing one.",
-            `This autonomous Work run is on tool round ${agentRound} of ${MAX_WORK_AGENT_ROUNDS}. Do not request more tools after the final round.`,
+            assistantMode === "work"
+              ? (checkCommands.length
+                  ? `Verification commands available in this project: ${checkCommands.map((entry) => `${entry.id} (${entry.label})`).join(", ")}.`
+                  : "No test, lint or build command was detected in this project, so say so instead of inventing one.")
+              : "",
+            `This run is on tool round ${agentRound} of ${MAX_WORK_AGENT_ROUNDS}. Do not request more tools after the final round.`,
             workTasks.length
               ? "Your current plan (keep it up to date with update_tasks):" + "\n" + workTasks.map((task) => `- [${task.status}] ${task.text}`).join("\n")
               : (agentRound === 0 ? "Post your plan with update_tasks before you start editing." : ""),
