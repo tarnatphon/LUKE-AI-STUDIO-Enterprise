@@ -377,8 +377,11 @@ function formatChatToolResults(results) {
       if (typeof value === "string") return value;
       if (typeof value === "object" && typeof value.content === "string") {
         const meta = [value.filePath, `${value.size ?? "?"} bytes`].filter(Boolean).join(" — ");
+        const note = value.truncated
+          ? "\n[file content was truncated by the server; use read_outline for its structure or read a smaller file]"
+          : "";
         return `${meta}
-${value.content}`;
+${value.content}${note}`;
       }
       return renderValue(value);
     }
@@ -400,7 +403,7 @@ ${value.content}`;
       if (Array.isArray(value.definitions) && value.definitions.length) {
         lines.push("definitions:");
         for (const def of value.definitions) {
-          lines.push(`  ${def?.file ?? "?"}:${def?.line ?? "?"} — ${[def?.kind, def?.name].filter(Boolean).join(" ")}`.trimEnd());
+          lines.push(`  ${def?.file ?? "?"}:${def?.line ?? "?"} — ${[def?.kind, def?.name, def?.signature].filter(Boolean).join(" ")}`.trimEnd());
         }
       }
       if (Array.isArray(value.usages) && value.usages.length) {

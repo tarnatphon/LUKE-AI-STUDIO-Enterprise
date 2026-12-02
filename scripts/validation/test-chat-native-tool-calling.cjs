@@ -194,6 +194,11 @@ function section(title) {
       && /hit\.file/.test(chat),
   );
   check(
+    "readable rendering keeps the symbol signature and flags truncated files",
+    /def\?\.signature\]/.test(chat)
+      && /file content was truncated by the server/.test(chat),
+  );
+  check(
     "TextChat falls back to Path A text parsing when tool-calling is off",
     /nativeToolCalling && chatFolderTools && Array\.isArray\(response\?\.toolCalls\)/.test(chat),
   );
