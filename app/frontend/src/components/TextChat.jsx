@@ -396,7 +396,10 @@ ${value.content}${note}`;
         .join("\n");
     }
     if (tool === "repo_map" && typeof value === "object" && typeof value.map === "string") {
-      return value.map;
+      const entryPoints = Array.isArray(value.entryPoints) && value.entryPoints.length
+        ? `Entry points: ${value.entryPoints.join(", ")}`
+        : "";
+      return `${entryPoints}${entryPoints ? "\n" : ""}${value.map}`;
     }
     if (tool === "find_symbol" && typeof value === "object") {
       const lines = [];
@@ -413,7 +416,8 @@ ${value.content}${note}`;
       if (lines.length) return lines.join("\n");
     }
     if (tool === "read_outline" && typeof value === "object") {
-      const lines = [];
+      const header = [value.language, value.lines ? `${value.lines} lines` : null, value.bytes ? `${value.bytes} bytes` : null].filter(Boolean).join(" — ");
+      const lines = header ? [header] : [];
       if (Array.isArray(value.symbols) && value.symbols.length) {
         lines.push("symbols:");
         for (const symbol of value.symbols) {

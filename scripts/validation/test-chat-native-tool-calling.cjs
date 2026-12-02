@@ -215,6 +215,11 @@ function section(title) {
       && /This run is on tool round \$\{agentRound\} of \$\{MAX_WORK_AGENT_ROUNDS\}/.test(chat),
   );
   check(
+    "repo_map shows entry points and read_outline shows file metadata",
+    /Entry points: \$\{value\.entryPoints\.join/.test(chat)
+      && /value\.lines \? `\$\{value\.lines\} lines`/.test(chat),
+  );
+  check(
     "TextChat falls back to Path A text parsing when tool-calling is off",
     /nativeToolCalling && chatFolderTools && Array\.isArray\(response\?\.toolCalls\)/.test(chat),
   );
