@@ -199,6 +199,11 @@ function section(title) {
       && /file content was truncated by the server/.test(chat),
   );
   check(
+    "the chat dispatch tells the model how to treat a failed tool result",
+    /A result marked "failed" means that call did not run or was refused/.test(chat)
+      && /do not repeat the exact same call/.test(chat),
+  );
+  check(
     "TextChat falls back to Path A text parsing when tool-calling is off",
     /nativeToolCalling && chatFolderTools && Array\.isArray\(response\?\.toolCalls\)/.test(chat),
   );

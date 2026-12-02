@@ -3396,7 +3396,7 @@ function TextChat({
           id: `work_agent_${Date.now()}_${agentRound + 1}`,
           text: assistantMode === "work"
             ? `[Work tools called: ${callSummary}]\n[Automatic Work tool results — continue the task without asking me to copy or paste anything.]\n${toolResults}`
-            : `[Folder tools called: ${callSummary}]\n[Approved folder tool results — carry on and finish the task. Only files inside the approved folder can be touched.]\n${toolResults}`,
+            : `[Folder tools called: ${callSummary}]\n[Approved folder tool results — read each result and continue toward the task. A result marked "failed" means that call did not run or was refused: do not repeat the exact same call; adjust your approach, or tell the user what blocked it. Only files inside the approved folder can be touched.]\n${toolResults}`,
           attachments: [],
           baseMessages: finalMessages,
           preserveComposer: true,
