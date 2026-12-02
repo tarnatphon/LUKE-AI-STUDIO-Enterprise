@@ -23371,8 +23371,6 @@ const handleRequest = async (req, res) => {
         ok: true,
         root,
         filesIndexed: found.filesIndexed,
-        count: found.count,
-        limitReached: found.limitReached,
         results: found.results,
       });
     } catch (error) {

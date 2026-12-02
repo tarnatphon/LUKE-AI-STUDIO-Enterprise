@@ -446,7 +446,8 @@ ${value.content}${note}`;
       if (Array.isArray(value.symbols) && value.symbols.length) {
         lines.push("symbols:");
         for (const symbol of value.symbols) {
-          lines.push(`  ${[symbol?.kind, symbol?.name].filter(Boolean).join(" ")}${symbol?.line ? ` (line ${symbol.line})` : ""}`.trimEnd());
+          const sig = symbol?.signature ? ` — ${symbol.signature}` : "";
+          lines.push(`  ${[symbol?.kind, symbol?.name].filter(Boolean).join(" ")}${symbol?.line ? ` (line ${symbol.line})` : ""}${sig}`.trimEnd());
         }
       }
       if (Array.isArray(value.imports) && value.imports.length) {

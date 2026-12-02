@@ -220,6 +220,10 @@ function section(title) {
       && /value\.lines \? `\$\{value\.lines\} lines`/.test(chat),
   );
   check(
+    "read_outline symbols show their signature",
+    /symbol\?\.signature/.test(chat) && /symbol\.signature/.test(chat),
+  );
+  check(
     "repo_map shows its summary and flags a truncated map",
     /value\.summary/.test(chat) && /value\.truncated/.test(chat),
   );
