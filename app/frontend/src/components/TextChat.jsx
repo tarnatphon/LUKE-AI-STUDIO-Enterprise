@@ -2581,7 +2581,7 @@ function TextChat({
           : tool === "search_code" ? (action.pattern || action.query)
           : tool === "find_symbol" ? (action.name || action.symbol)
           : filePath;
-        results.push({ index, tool, ok: true, path: filePath, command: action.command, target: String(resultTarget || ""), result: data.directory || data.file || data.result });
+        results.push({ index, tool, ok: true, path: filePath, command: action.command, target: String(resultTarget || ""), result: data.directory || data.file || data.results || data.result });
       } catch (error) {
         results.push({ index, tool, ok: false, path: filePath, error: error instanceof Error ? error.message : String(error) });
       }

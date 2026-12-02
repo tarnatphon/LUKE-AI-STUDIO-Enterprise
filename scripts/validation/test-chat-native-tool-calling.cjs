@@ -176,6 +176,10 @@ function section(title) {
       && /target: String\(resultTarget \|\| ""\)/.test(chat),
   );
   check(
+    "the chat executor reads search hits (data.results), not just data.result",
+    /result: data\.directory \|\| data\.file \|\| data\.results \|\| data\.result }\);/.test(chat),
+  );
+  check(
     "TextChat falls back to Path A text parsing when tool-calling is off",
     /nativeToolCalling && chatFolderTools && Array\.isArray\(response\?\.toolCalls\)/.test(chat),
   );
