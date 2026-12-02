@@ -177,7 +177,7 @@ function section(title) {
   );
   check(
     "the chat executor reads search hits (data.results), not just data.result",
-    /result: data\.directory \|\| data\.file \|\| data\.results \|\| data\.result }\);/.test(chat),
+    /data\.directory \|\| data\.file \|\| data\.results \|\| data\.result/.test(chat),
   );
   check(
     "readable tool-result output is capped at a block boundary with a truncation note",
@@ -218,6 +218,13 @@ function section(title) {
     "repo_map shows entry points and read_outline shows file metadata",
     /Entry points: \$\{value\.entryPoints\.join/.test(chat)
       && /value\.lines \? `\$\{value\.lines\} lines`/.test(chat),
+  );
+  check(
+    "a search that hits its limit tells the model more matches may exist",
+    /count: found\.count,/.test(serve)
+      && /limitReached: found\.limitReached,/.test(serve)
+      && /const resultValue = tool === "search_code"/.test(chat)
+      && /the search limit was reached, so more may exist/.test(chat),
   );
   check(
     "TextChat falls back to Path A text parsing when tool-calling is off",

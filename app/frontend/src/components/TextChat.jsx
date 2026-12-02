@@ -390,10 +390,15 @@ ${value.content}${note}`;
         .map((entry) => (entry && entry.isDirectory ? `${entry.name}/` : (entry?.name ?? String(entry))))
         .join("\n");
     }
-    if (tool === "search_code" && Array.isArray(value)) {
-      return value
+    if (tool === "search_code" && typeof value === "object") {
+      const hits = Array.isArray(value) ? value : (Array.isArray(value.hits) ? value.hits : []);
+      const body = hits
         .map((hit) => (hit && hit.file ? `${hit.file}:${hit.line ?? "?"} — ${hit.text ?? ""}` : renderValue(hit)))
         .join("\n");
+      const limitNote = !Array.isArray(value) && value.limitReached
+        ? `\n[${value.count ?? hits.length} match(es) shown; the search limit was reached, so more may exist — narrow the pattern to see them]`
+        : "";
+      return `${body}${body && limitNote ? "\n" : ""}${limitNote}`.trim();
     }
     if (tool === "repo_map" && typeof value === "object" && typeof value.map === "string") {
       const entryPoints = Array.isArray(value.entryPoints) && value.entryPoints.length
@@ -2681,7 +2686,10 @@ function TextChat({
           : tool === "search_code" ? (action.pattern || action.query)
           : tool === "find_symbol" ? (action.name || action.symbol)
           : filePath;
-        results.push({ index, tool, ok: true, path: filePath, command: action.command, target: String(resultTarget || ""), result: data.directory || data.file || data.results || data.result });
+        const resultValue = tool === "search_code"
+          ? { hits: data.results, count: data.count, limitReached: data.limitReached }
+          : (data.directory || data.file || data.results || data.result);
+        results.push({ index, tool, ok: true, path: filePath, command: action.command, target: String(resultTarget || ""), result: resultValue });
       } catch (error) {
         results.push({ index, tool, ok: false, path: filePath, error: error instanceof Error ? error.message : String(error) });
       }
