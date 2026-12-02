@@ -454,6 +454,8 @@ ${value.content}${note}`;
         lines.push("imports:");
         for (const imp of value.imports) lines.push(`  ${typeof imp === "string" ? imp : renderValue(imp)}`);
       }
+      if (value.symbolsTruncated) lines.push("[symbol list truncated; use find_symbol for symbols not shown]");
+      if (value.importsTruncated) lines.push("[import list truncated]");
       if (lines.length) return lines.join("\n");
     }
     if (tool === "write_file" && typeof value === "object") {

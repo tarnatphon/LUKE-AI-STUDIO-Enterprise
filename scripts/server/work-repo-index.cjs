@@ -478,6 +478,8 @@ async function outlineFile(rootValue, filePath) {
     bytes: stat.size,
     imports: imports.slice(0, 40),
     symbols: symbols.slice(0, 120),
+    symbolsTruncated: symbols.length > 120,
+    importsTruncated: imports.length > 40,
   };
 }
 

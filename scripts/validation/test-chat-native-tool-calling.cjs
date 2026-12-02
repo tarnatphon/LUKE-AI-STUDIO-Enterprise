@@ -18,6 +18,7 @@ const servePath = path.join(root, "scripts", "server", "serve.cjs");
 const apiPath = path.join(root, "app", "frontend", "src", "services", "api.js");
 const chatPath = path.join(root, "app", "frontend", "src", "components", "TextChat.jsx");
 const toolsPath = path.join(root, "app", "frontend", "src", "lib", "agent-tools.mjs");
+const repoIndexPath = path.join(root, "scripts", "server", "work-repo-index.cjs");
 
 let passed = 0;
 let failed = 0;
@@ -222,6 +223,15 @@ function section(title) {
   check(
     "read_outline symbols show their signature",
     /symbol\?\.signature/.test(chat) && /symbol\.signature/.test(chat),
+  );
+  check(
+    "outlineFile reports when the symbol/import lists are truncated",
+    /symbolsTruncated: symbols\.length > 120/.test(fs.readFileSync(repoIndexPath, "utf8"))
+      && /importsTruncated: imports\.length > 40/.test(fs.readFileSync(repoIndexPath, "utf8")),
+  );
+  check(
+    "read_outline flags a truncated symbol/import list",
+    /value\.symbolsTruncated/.test(chat) && /value\.importsTruncated/.test(chat),
   );
   check(
     "repo_map shows its summary and flags a truncated map",
