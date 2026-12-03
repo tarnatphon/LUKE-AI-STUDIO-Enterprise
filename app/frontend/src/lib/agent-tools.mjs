@@ -51,7 +51,7 @@ export function buildChatFolderTools({ canWrite = false } = {}) {
     tool(
       "repo_map",
       "Return a shaped map of the approved folder so the project can be understood without reading every file.",
-      { limit: numberParam("Maximum entries to return.") },
+      { limit: numberParam("Maximum characters of the map to return. Omit it for the default (the whole map unless the folder is very large).") },
     ),
     tool(
       "find_symbol",

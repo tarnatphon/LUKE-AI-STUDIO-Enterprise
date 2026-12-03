@@ -356,6 +356,13 @@ async function buildRepoIndex(rootValue, { force = false } = {}) {
 
 /** Bounded directory map: enough shape to navigate, never the whole tree. */
 function repoMap(rootValue, { limit = MAX_MAP_CHARS } = {}) {
+  // A default parameter only covers `undefined`. Callers that pass a coerced
+  // number — the chat and Work executors send `Number(action.limit) || 0` —
+  // hand us 0 when the model omits the limit, and `text.length > 0` then
+  // truncates the whole map to nothing. Treat a non-positive limit as "use the
+  // default" so omitting the limit is the safe choice, not a wasted round.
+  const requestedLimit = Number(limit);
+  const budget = Number.isFinite(requestedLimit) && requestedLimit > 0 ? requestedLimit : MAX_MAP_CHARS;
   return buildRepoIndex(rootValue).then((index) => {
     const directories = new Map();
     for (const file of index.files) {
@@ -375,8 +382,8 @@ function repoMap(rootValue, { limit = MAX_MAP_CHARS } = {}) {
       .filter((name) => index.files.some((file) => file.path === name));
     let text = lines.join("\n");
     let shortened = false;
-    if (text.length > limit) {
-      text = text.slice(0, limit);
+    if (text.length > budget) {
+      text = text.slice(0, budget);
       shortened = true;
     }
     return {

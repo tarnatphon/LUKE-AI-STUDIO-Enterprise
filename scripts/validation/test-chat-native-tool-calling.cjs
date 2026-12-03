@@ -439,6 +439,55 @@ function section(title) {
       && /Verification commands available/.test(String(commandIdSchema.description || "")),
   );
 
+  section("repo_map: omitting the limit must not blank the map");
+
+  // Both executors send `Number(action.limit) || 0`, so a model that omits the
+  // limit (the prompt's own example is a bare `{"tool":"repo_map"}`) hands the
+  // server 0. A bare `limit = MAX_MAP_CHARS` default only covers `undefined`,
+  // so 0 used to truncate the entire map and the agent's first step returned
+  // nothing. A non-positive or non-finite limit must fall back to the default.
+  const repoIndexMod = require(repoIndexPath);
+  const chatsExec = fs.readFileSync(chatPath, "utf8");
+  // The baseline is the map with no limit at all — the behaviour a model that
+  // omits the field is entitled to. Comparing against it keeps the check honest
+  // whether or not this repo's map happens to fit inside the default budget.
+  const baseline = await repoIndexMod.repoMap(root);
+  check(
+    "repo_map with no limit returns a non-empty map",
+    typeof baseline.map === "string" && baseline.map.length > 0,
+    `map length ${baseline.map.length}`,
+  );
+  const omitLimit = await repoIndexMod.repoMap(root, { limit: 0 });
+  check(
+    "repo_map with limit 0 returns the same map as omitting the limit",
+    omitLimit.map === baseline.map && omitLimit.truncated === baseline.truncated,
+    `map length ${omitLimit.map.length}, truncated ${omitLimit.truncated}`,
+  );
+  for (const [label, value] of [["NaN", NaN], ["-5", -5], ["null", null]]) {
+    const odd = await repoIndexMod.repoMap(root, { limit: value });
+    check(
+      `repo_map with a ${label} limit falls back to the default`,
+      odd.map === baseline.map && odd.truncated === baseline.truncated,
+      `map length ${odd.map.length}`,
+    );
+  }
+  const explicitLimit = await repoIndexMod.repoMap(root, { limit: 500 });
+  check(
+    "repo_map still honours an explicit positive limit",
+    explicitLimit.map === baseline.map.slice(0, 500) && explicitLimit.map.length <= 500,
+    `map length ${explicitLimit.map.length}`,
+  );
+  check(
+    "repo_map's limit is described as characters, not entries",
+    /Maximum characters of the map/.test(String(
+      (writable.find((t) => t.function.name === "repo_map")?.function?.parameters?.properties?.limit?.description) || "",
+    )),
+  );
+  check(
+    "the executors still send a coerced numeric limit (the fixed input path)",
+    /if \(tool === "repo_map"\) return \{ \.\.\.base, limit: Number\(action\.limit\) \|\| 0 \};/.test(chatsExec),
+  );
+
   const listDir = readOnly.find((t) => t.function.name === "list_directory");
   check(
     "list_directory accepts an optional subfolder path",
