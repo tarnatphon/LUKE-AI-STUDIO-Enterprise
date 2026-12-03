@@ -476,8 +476,9 @@ ${value.entries
     }
     if (tool === "write_file" && typeof value === "object") {
       if (value.saved) {
+        const lines = value.lines != null ? `, ${value.lines} line${value.lines === 1 ? "" : "s"}` : "";
         const mtime = value.modifiedAt ? `, modified ${value.modifiedAt}` : "";
-        return `saved ${value.filePath ?? ""} (${value.bytes ?? "?"} bytes${mtime})`.trim();
+        return `saved ${value.filePath ?? ""} (${value.bytes ?? "?"} bytes${lines}${mtime})`.trim();
       }
       if (value.message) return value.message;
     }

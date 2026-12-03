@@ -113,6 +113,7 @@ async function writeWorkFile(options = {}) {
     saved: true,
     filePath,
     bytes: Buffer.byteLength(body, "utf8"),
+    lines: body.split("\n").length,
     modifiedAt: savedStat.mtime.toISOString()
   };
 }

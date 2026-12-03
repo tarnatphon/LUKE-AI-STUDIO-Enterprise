@@ -19,6 +19,7 @@ const apiPath = path.join(root, "app", "frontend", "src", "services", "api.js");
 const chatPath = path.join(root, "app", "frontend", "src", "components", "TextChat.jsx");
 const toolsPath = path.join(root, "app", "frontend", "src", "lib", "agent-tools.mjs");
 const repoIndexPath = path.join(root, "scripts", "server", "work-repo-index.cjs");
+const fileManagerPath = path.join(root, "scripts", "server", "work-file-manager.cjs");
 
 let passed = 0;
 let failed = 0;
@@ -261,6 +262,11 @@ function section(title) {
   check(
     "a write/patch result shows the new modification time",
     /value\.modifiedAt \? `, modified \$\{value\.modifiedAt\}`/.test(chat),
+  );
+  check(
+    "a write_file result shows the line count",
+    /lines: body\.split/.test(fs.readFileSync(fileManagerPath, "utf8"))
+      && /value\.lines != null/.test(chat),
   );
   check(
     "a signal-killed check shows the signal and the duration is surfaced",
