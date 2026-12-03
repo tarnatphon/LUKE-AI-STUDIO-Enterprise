@@ -666,10 +666,20 @@ ${value.entries
       if (r.tool === "update_tasks") return `${head} — ${r.tasks ?? 0} task(s) updated`;
       const detail = renderToolDetail(r.tool, r.result).trim();
       if (!detail) return head;
-      const clipped = detail.length > perResultCap
-        ? `${detail.slice(0, perResultCap)}\n[... output truncated, ${detail.length - perResultCap} more characters ...]`
-        : detail;
-      return `${head}\n${clipped}`;
+      if (detail.length <= perResultCap) return `${head}\n${detail}`;
+      const kept = detail.slice(0, perResultCap);
+      // What the model loses here decides what it does next. A clipped
+      // read_file is a *prefix of a real file*: a model that then writes the
+      // content back — the obvious "edit this file" move — replaces 300 lines
+      // with the 60 it could see. So the note says what was dropped and forbids
+      // the rewrite, rather than only reporting a character count.
+      const lossy = !r.ok ? null
+        : r.tool === "read_file" || r.tool === "review_diff" ? `this is a prefix of ${r.target || "the file"}, not the whole file — the rest was cut from this message. Do NOT write this text back, or the parts you cannot see will be lost. Use apply_patch with an exact anchor, or read_outline first and then read the lines you need.`
+        : null;
+      const note = lossy
+        ? `\n[... ${detail.length - perResultCap} more characters were cut from the end of this result — ${lossy}]`
+        : `\n[... output truncated, ${detail.length - perResultCap} more characters ...]`;
+      return `${head}\n${kept}${note}`;
     })
     .join("\n\n");
 }

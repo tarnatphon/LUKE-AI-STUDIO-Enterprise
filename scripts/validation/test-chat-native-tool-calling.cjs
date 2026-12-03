@@ -489,6 +489,60 @@ function section(title) {
     /if \(tool === "repo_map"\) return \{ \.\.\.base, limit: Number\(action\.limit\) \|\| 0 \};/.test(chatsExec),
   );
 
+  section("a clipped read is labelled a prefix, not the whole file");
+
+  // A read_file result is cut at 4000 characters, which for any real file is a
+  // prefix. A model that then writes that text back — the obvious "edit this
+  // file" move — silently replaces the whole file with the part it could see.
+  // The cut has to say so, and say not to.
+  const fmtSrc = fs.readFileSync(chatPath, "utf8");
+  const fStart = fmtSrc.indexOf("function formatChatToolResults(results) {");
+  const fEnd = fmtSrc.indexOf("function capChatToolResults(text, maxChars) {");
+  check("TextChat has the result formatter", fStart !== -1 && fEnd > fStart);
+  const fmtPath = path.join(require("node:os").tmpdir(), `chat-fmt-${process.pid}.mjs`);
+  fs.writeFileSync(fmtPath, `${fmtSrc.slice(fStart, fEnd)}\nexport { formatChatToolResults };\n`);
+  const { formatChatToolResults } = await import(`file://${fmtPath}`);
+  fs.rmSync(fmtPath, { force: true });
+
+  const bigLines = [];
+  for (let index = 1; index <= 300; index += 1) bigLines.push(`const line${index} = ${index};`);
+  const bigContent = bigLines.join("\n");
+  const clipped = formatChatToolResults([{
+    tool: "read_file",
+    ok: true,
+    target: "big.js",
+    result: { content: bigContent, filePath: "big.js", size: bigContent.length },
+  }]);
+  check(
+    "a clipped read names the file and says it is only a prefix",
+    /this is a prefix of big\.js, not the whole file/.test(clipped),
+  );
+  check(
+    "a clipped read tells the model not to write the text back",
+    /Do NOT write this text back/.test(clipped),
+  );
+  check(
+    "a clipped read points at apply_patch and read_outline instead",
+    /apply_patch with an exact anchor/.test(clipped) && /read_outline/.test(clipped),
+  );
+  const smallRead = formatChatToolResults([{
+    tool: "read_file",
+    ok: true,
+    target: "a.js",
+    result: { content: "const a = 1;\n", filePath: "a.js", size: 13 },
+  }]);
+  check("a read that fits carries no prefix warning", !/prefix of/.test(smallRead));
+  const clippedTerminal = formatChatToolResults([{
+    tool: "terminal",
+    ok: true,
+    target: "ls",
+    result: { command: "ls", exitCode: 0, output: "x".repeat(9000) },
+  }]);
+  check(
+    "a clipped command output keeps the plain truncation note",
+    /output truncated, \d+ more characters/.test(clippedTerminal),
+  );
+
   section("Path A: the fenced-block parser survives what models write");
 
   // Path A is the fallback whenever tool-calling is off or the model answers in
