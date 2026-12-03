@@ -296,6 +296,10 @@ function section(title) {
     /value\.modifiedAt/.test(chat) && /modified \$\{value\.modifiedAt\}/.test(chat),
   );
   check(
+    "read_file shows the line count in its meta line",
+    /const lineCount = value\.content\.split/.test(chat) && /line\$\{lineCount === 1/.test(chat),
+  );
+  check(
     "find_symbol flags when only partial matches were found",
     /value\.exactMatch === false/.test(chat) && /no exact match; showing partial matches/.test(chat),
   );
