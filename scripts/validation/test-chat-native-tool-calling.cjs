@@ -20,6 +20,7 @@ const chatPath = path.join(root, "app", "frontend", "src", "components", "TextCh
 const toolsPath = path.join(root, "app", "frontend", "src", "lib", "agent-tools.mjs");
 const repoIndexPath = path.join(root, "scripts", "server", "work-repo-index.cjs");
 const fileManagerPath = path.join(root, "scripts", "server", "work-file-manager.cjs");
+const projectSearchPath = path.join(root, "scripts", "server", "work-project-search.cjs");
 
 let passed = 0;
 let failed = 0;
@@ -486,6 +487,65 @@ function section(title) {
   check(
     "the executors still send a coerced numeric limit (the fixed input path)",
     /if \(tool === "repo_map"\) return \{ \.\.\.base, limit: Number\(action\.limit\) \|\| 0 \};/.test(chatsExec),
+  );
+
+  section("search_code: hits are real file:line matches over all the code");
+
+  // search_code advertises a regex content search, and the agent prompt tells
+  // the model not to read a whole file to find one thing. The chat endpoint used
+  // to answer with ranked 1400-character context chunks (scored blobs with
+  // character offsets, no file/line), so the model had to read files anyway —
+  // and the "0 matches" it now reports would be a lie whenever the index skipped
+  // a directory. Both are fixed below and asserted here.
+  const projectSearch = require(projectSearchPath);
+  const chatsSrc = fs.readFileSync(chatPath, "utf8");
+  const serveSrc = fs.readFileSync(servePath, "utf8");
+  const projectSearchSrc = fs.readFileSync(projectSearchPath, "utf8");
+
+  check(
+    "the chat search index covers .cjs and .mjs source files",
+    /"\.js", "\.jsx", "\.ts", "\.tsx", "\.mjs", "\.cjs"/.test(projectSearchSrc),
+  );
+  const foundSymbol = await projectSearch.searchProjectFiles({ root, query: "assertWorkFolderGrant", limit: 5 });
+  check(
+    "search returns literal file:line matches, not only chunks",
+    Array.isArray(foundSymbol.matches) && foundSymbol.matches.length > 0
+      && typeof foundSymbol.matches[0].file === "string"
+      && typeof foundSymbol.matches[0].line === "number",
+    `matches ${foundSymbol.matches?.length}`,
+  );
+  check(
+    "every reported match line really contains the query",
+    foundSymbol.matches.every((match) => {
+      const line = (fs.readFileSync(path.join(root, match.file), "utf8").split("\n")[match.line - 1] || "");
+      return line.toLowerCase().includes("assertworkfoldergrant");
+    }),
+    `checked ${foundSymbol.matches.length} line(s)`,
+  );
+  check(
+    "search can find code in scripts/server (the Node backend is indexed)",
+    foundSymbol.matches.some((match) => match.file.startsWith("scripts/server/")),
+  );
+  check(
+    "search reports when the index stopped before covering the folder",
+    typeof foundSymbol.filesTruncated === "boolean" && "filesTruncated" in foundSymbol,
+  );
+  check(
+    "the chat search endpoint forwards the literal matches and the index cap",
+    /matches: found\.matches,/.test(serveSrc) && /filesTruncated: found\.filesTruncated === true,/.test(serveSrc),
+  );
+  check(
+    "the chat executor prefers matches over context chunks",
+    /hits: Array\.isArray\(data\.matches\) \? data\.matches : data\.results/.test(chatsSrc),
+  );
+  check(
+    "search_code renders a context chunk by file and span instead of raw JSON",
+    chatsSrc.includes("if (hit && hit.path)")
+      && chatsSrc.includes("${hit.path}${from}${to}"),
+  );
+  check(
+    "search_code warns that an unindexed file cannot be ruled out",
+    /value\.filesTruncated/.test(chatsSrc) && /partially indexed/.test(chatsSrc),
   );
 
   const listDir = readOnly.find((t) => t.function.name === "list_directory");

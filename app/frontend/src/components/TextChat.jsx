@@ -401,7 +401,18 @@ ${value.entries
     if (tool === "search_code" && typeof value === "object") {
       const hits = Array.isArray(value) ? value : (Array.isArray(value.hits) ? value.hits : []);
       const body = hits
-        .map((hit) => (hit && hit.file ? `${hit.file}:${hit.line ?? "?"} — ${hit.text ?? ""}` : renderValue(hit)))
+        .map((hit) => {
+          if (hit && hit.file) return `${hit.file}:${hit.line ?? "?"} — ${hit.text ?? ""}`;
+          // A context chunk: no single line, so show the span it covers rather
+          // than dumping an object the reader has to decode.
+          if (hit && hit.path) {
+            const from = hit.line ? `:${hit.line}` : "";
+            const to = hit.end ? `-${hit.end}` : "";
+            const excerpt = String(hit.text ?? "").trim().split("\n").slice(0, 3).join("\n    ");
+            return `${hit.path}${from}${to}\n    ${excerpt}`;
+          }
+          return renderValue(hit);
+        })
         .join("\n");
       const countNote = !Array.isArray(value) && typeof value.count === "number"
         ? `${value.count} match(es)`
@@ -412,7 +423,12 @@ ${value.entries
       const limitNote = !Array.isArray(value) && value.limitReached
         ? "the search limit was reached, so more may exist — narrow the pattern to see them"
         : "";
-      const notes = [countNote, scopeNote, limitNote].filter(Boolean).join("; ");
+      // "No matches" is a claim about the whole folder; it is only true if the
+      // index did not stop early. Say which one this is.
+      const truncatedNote = !Array.isArray(value) && value.filesTruncated
+        ? "the folder was only partially indexed, so a file that was not indexed cannot be ruled out — name the file and read it directly"
+        : "";
+      const notes = [countNote, scopeNote, limitNote, truncatedNote].filter(Boolean).join("; ");
       return `${body}${body && notes ? "\n" : ""}${notes ? `[${notes}]` : ""}`.trim();
     }
     if (tool === "repo_map" && typeof value === "object" && typeof value.map === "string") {
@@ -2747,8 +2763,18 @@ function TextChat({
           : tool === "search_code" ? (action.pattern || action.query)
           : tool === "find_symbol" ? (action.name || action.symbol)
           : filePath;
+        // The chat search endpoint returns ranked context chunks in `results`
+        // and the literal `file:line` hits in `matches`. Show the hits: a
+        // scored 1400-character chunk is not an answer to "where is this".
+        // `results` stays the fallback for any endpoint that only has chunks.
         const resultValue = tool === "search_code"
-          ? { hits: data.results, count: data.count, limitReached: data.limitReached, filesIndexed: data.filesIndexed }
+          ? {
+            hits: Array.isArray(data.matches) ? data.matches : data.results,
+            count: data.count,
+            limitReached: data.limitReached,
+            filesIndexed: data.filesIndexed,
+            filesTruncated: data.filesTruncated === true,
+          }
           : (data.directory || data.file || data.results || data.result);
         results.push({ index, tool, ok: true, path: filePath, command: action.command, target: String(resultTarget || ""), result: resultValue });
       } catch (error) {
