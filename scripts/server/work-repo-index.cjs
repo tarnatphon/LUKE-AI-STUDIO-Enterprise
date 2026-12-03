@@ -445,7 +445,8 @@ async function findSymbol(rootValue, { name, limit = 20 } = {}) {
       if (partial.length >= cappedLimit) break;
     }
   }
-  const definitions = (exact.length ? exact : partial).slice(0, cappedLimit);
+  const allDefinitions = exact.length ? exact : partial;
+  const definitions = allDefinitions.slice(0, cappedLimit);
 
   const usageResults = await searchCode(rootValue, { pattern: `\\b${wanted.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, limit: cappedLimit });
   const usages = usageResults.results.filter((usage) => !definitions.some((definition) => definition.file === usage.file && definition.line === usage.line));
@@ -456,6 +457,8 @@ async function findSymbol(rootValue, { name, limit = 20 } = {}) {
     exactMatch: exact.length > 0,
     definitions: definitions.map(({ file, name: symbolName, kind, line, signature }) => ({ file, name: symbolName, kind, line, signature })),
     usages: usages.slice(0, cappedLimit),
+    definitionsTruncated: allDefinitions.length > cappedLimit,
+    usagesTruncated: usageResults.results.length > cappedLimit,
   };
 }
 

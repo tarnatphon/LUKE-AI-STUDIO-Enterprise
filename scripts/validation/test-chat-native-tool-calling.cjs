@@ -312,6 +312,13 @@ function section(title) {
     /no matches found/.test(chat) && /!hasDefinitions && !hasUsages/.test(chat),
   );
   check(
+    "find_symbol flags when its definition or usage list was truncated",
+    /definitionsTruncated: allDefinitions\.length > cappedLimit/.test(fs.readFileSync(repoIndexPath, "utf8"))
+      && /usagesTruncated: usageResults\.results\.length > cappedLimit/.test(fs.readFileSync(repoIndexPath, "utf8"))
+      && /value\.definitionsTruncated/.test(chat)
+      && /value\.usagesTruncated/.test(chat),
+  );
+  check(
     "a timed-out terminal command shows the server's recovery hint",
     /value\.hint/.test(chat) && /note \+=/.test(chat) && /value\.hint/.test(chat),
   );

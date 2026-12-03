@@ -452,6 +452,8 @@ ${value.entries
         lines.push("usages:");
         for (const use of value.usages) lines.push(`  ${use?.file ?? "?"}:${use?.line ?? "?"} — ${use?.text ?? ""}`);
       }
+      if (value.definitionsTruncated) lines.push("[definition list truncated; narrow the name or use search_code]");
+      if (value.usagesTruncated) lines.push("[usage list truncated; narrow the name or use search_code]");
       if (lines.length) return lines.join("\n");
     }
     if (tool === "read_outline" && typeof value === "object") {
