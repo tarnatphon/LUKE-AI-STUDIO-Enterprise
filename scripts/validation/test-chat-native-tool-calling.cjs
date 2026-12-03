@@ -245,6 +245,11 @@ function section(title) {
       && /the search limit was reached, so more may exist/.test(chat),
   );
   check(
+    "a search always shows how many matches it found",
+    /const countNote = !Array\.isArray\(value\) && typeof value\.count === "number"/.test(chat)
+      && /match\(es\)/.test(chat),
+  );
+  check(
     "a search reports how many files were searched",
     /filesIndexed: data\.filesIndexed/.test(chat) && /searched \$\{value\.filesIndexed\} file\(s\)/.test(chat),
   );

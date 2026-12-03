@@ -399,13 +399,16 @@ ${value.entries
       const body = hits
         .map((hit) => (hit && hit.file ? `${hit.file}:${hit.line ?? "?"} — ${hit.text ?? ""}` : renderValue(hit)))
         .join("\n");
+      const countNote = !Array.isArray(value) && typeof value.count === "number"
+        ? `${value.count} match(es)`
+        : "";
       const scopeNote = !Array.isArray(value) && typeof value.filesIndexed === "number" && value.filesIndexed > 0
         ? `searched ${value.filesIndexed} file(s)`
         : "";
       const limitNote = !Array.isArray(value) && value.limitReached
-        ? `${value.count ?? hits.length} match(es) shown; the search limit was reached, so more may exist — narrow the pattern to see them`
+        ? "the search limit was reached, so more may exist — narrow the pattern to see them"
         : "";
-      const notes = [scopeNote, limitNote].filter(Boolean).join("; ");
+      const notes = [countNote, scopeNote, limitNote].filter(Boolean).join("; ");
       return `${body}${body && notes ? "\n" : ""}${notes ? `[${notes}]` : ""}`.trim();
     }
     if (tool === "repo_map" && typeof value === "object" && typeof value.map === "string") {
