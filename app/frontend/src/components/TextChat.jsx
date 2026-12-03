@@ -387,9 +387,12 @@ ${value.content}${note}`;
       return renderValue(value);
     }
     if (tool === "list_directory" && typeof value === "object" && Array.isArray(value.entries)) {
-      return value.entries
+      const dirs = value.entries.filter((entry) => entry && entry.isDirectory).length;
+      const count = `${value.entries.length} entr${value.entries.length === 1 ? "y" : "ies"}${dirs ? ` (${dirs} director${dirs === 1 ? "y" : "ies"})` : ""}`;
+      return `${count}
+${value.entries
         .map((entry) => (entry && entry.isDirectory ? `${entry.name}/` : (entry?.name ?? String(entry))))
-        .join("\n");
+        .join("\n")}`;
     }
     if (tool === "search_code" && typeof value === "object") {
       const hits = Array.isArray(value) ? value : (Array.isArray(value.hits) ? value.hits : []);

@@ -275,6 +275,10 @@ function section(title) {
     /\["terminal", "run_check", "search_code", "repo_map", "find_symbol", "list_directory"\]\.includes\(tool\)/.test(chat),
   );
   check(
+    "list_directory shows the entry count and directory breakdown",
+    /value\.entries\.length/.test(chat) && /dirs/.test(chat) && /entr/.test(chat),
+  );
+  check(
     "read_file shows the document source format when present",
     /value\.sourceFormat/.test(chat) && /sourceFormat\} document/.test(chat),
   );
