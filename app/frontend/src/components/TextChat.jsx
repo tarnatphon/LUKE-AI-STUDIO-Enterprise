@@ -1267,6 +1267,9 @@ function TextChat({
   const completedDownloadRef = useRef("");
   const loadingModelRef = useRef(null);
   const chatMessagesRef = useRef(null);
+  // The modification time of each file the agent has read, keyed by path, so a
+  // later write can say "only if it is still this version" (see executeChatFolderActions).
+  const readStateRef = useRef(new Map());
 
   const jumpToLatest = useCallback(() => {
     const container = chatMessagesRef.current;
@@ -2796,6 +2799,14 @@ function TextChat({
   // Same action protocol as Work Mode, but every call is pinned to the folder
   // the user approved — and the tool set is scoped so nothing can leave that
   // folder. Reads run freely; terminal, checks and edits ask before they run.
+  //
+  // `readState` remembers the modification time of every file the model has
+  // actually seen in this conversation. A later write or patch then carries
+  // `expectedModifiedAt`, so the server refuses it if the file changed in
+  // between — which is what stops a model from writing back text it read
+  // several rounds ago, now that the round-budget allows the file to move on
+  // underneath it. The server already enforced this; nothing sent the value.
+  const readState = readStateRef.current;
   const executeChatFolderActions = async (actions) => {
     const folder = chatFolders.find((entry) => entry.canWrite) || chatFolders[0];
     if (!folder) {
@@ -2803,6 +2814,9 @@ function TextChat({
     }
     const results = [];
     const base = { conversationId: chatScope, root: folder.root, grantId: folder.grantId };
+    // A relative path means nothing without its folder: two approved folders can
+    // hold `src/index.js`, so the remembered version is keyed by both.
+    const versionKey = (value) => `${folder.root}\u0000${value}`;
     for (const [index, rawAction] of actions.entries()) {
       const action = rawAction && typeof rawAction === "object" ? rawAction : {};
       const tool = String(action.tool || "");
@@ -2890,9 +2904,9 @@ function TextChat({
         if (tool === "search_code") return { ...base, query: String(action.pattern || action.query || ""), limit: Math.max(1, Math.min(8, Number(action.limit) || 5)), refresh: true };
         if (tool === "repo_map") return { ...base, limit: Number(action.limit) || 0 };
         if (tool === "find_symbol") return { ...base, name: String(action.name || action.symbol || ""), limit: Number(action.limit) || 20 };
-        if (tool === "apply_patch") return { ...base, path: filePath, edits: Array.isArray(action.edits) ? action.edits : [] };
+        if (tool === "apply_patch") return { ...base, path: filePath, edits: Array.isArray(action.edits) ? action.edits : [], expectedModifiedAt: readState.get(versionKey(filePath)) };
         if (tool === "create_file") return { ...base, path: filePath, create: true, edits: [{ op: "set", content: String(action.content ?? "") }] };
-        if (tool === "write_file") return { ...base, path: filePath, content: String(action.content ?? ""), approvalGranted: true };
+        if (tool === "write_file") return { ...base, path: filePath, content: String(action.content ?? ""), approvalGranted: true, expectedModifiedAt: readState.get(versionKey(filePath)) };
         return { ...base, path: filePath };
       })();
       try {
@@ -2930,6 +2944,17 @@ function TextChat({
         // and the literal `file:line` hits in `matches`. Show the hits: a
         // scored 1400-character chunk is not an answer to "where is this".
         // `results` stays the fallback for any endpoint that only has chunks.
+        if ((tool === "read_file" || tool === "review_diff") && data.file?.modifiedAt) {
+          readState.set(versionKey(filePath), data.file.modifiedAt);
+        }
+        if ((tool === "write_file" || tool === "apply_patch" || tool === "create_file")) {
+          // The write just moved the version on; keep the new one so a second
+          // edit in the same round is checked against what we wrote, not what
+          // we read before it.
+          const nextModified = data.result?.modifiedAt;
+          if (nextModified) readState.set(versionKey(filePath), nextModified);
+          else readState.delete(versionKey(filePath));
+        }
         const resultValue = tool === "search_code"
           ? {
             hits: Array.isArray(data.matches) ? data.matches : data.results,
@@ -3665,7 +3690,7 @@ function TextChat({
           id: `work_agent_${Date.now()}_${agentRound + 1}`,
           text: assistantMode === "work"
             ? `[Work tools called: ${callSummary}]\n[Automatic Work tool results — continue the task without asking me to copy or paste anything.]\n${toolResults}`
-            : `[Folder tools called: ${callSummary}]\n[Approved folder tool results — read each result and continue toward the task. A result marked "failed" means that call did not run or was refused: do not repeat the exact same call; adjust your approach, or tell the user what blocked it. Only files inside the approved folder can be touched.]\n${toolResults}`,
+            : `[Folder tools called: ${callSummary}]\n[Approved folder tool results — read each result and continue toward the task. A result marked "failed" means that call did not run or was refused: do not repeat the exact same call; adjust your approach, or tell the user what blocked it. If a write says the file was modified by another writer, the file changed since you read it: read it again before writing, then send the current content. Only files inside the approved folder can be touched.]\n${toolResults}`,
           attachments: [],
           baseMessages: finalMessages,
           preserveComposer: true,

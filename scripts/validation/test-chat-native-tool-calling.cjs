@@ -489,6 +489,63 @@ function section(title) {
     /if \(tool === "repo_map"\) return \{ \.\.\.base, limit: Number\(action\.limit\) \|\| 0 \};/.test(chatsExec),
   );
 
+  section("a write is checked against the version the model actually read");
+
+  // The server has always refused a write whose `expectedModifiedAt` is stale
+  // (409, "modified by another writer"), but nothing sent the value, so the
+  // guard could never fire. The chat executor now remembers each file's
+  // modification time when it reads it and sends it on the next write or patch.
+  const chatWired = fs.readFileSync(chatPath, "utf8");
+  check(
+    "the executor remembers the version of every file it reads",
+    /const readState = readStateRef\.current/.test(chatWired)
+      && /readState\.set\(versionKey\(filePath\), data\.file\.modifiedAt\)/.test(chatWired),
+  );
+  check(
+    "a write_file carries the remembered version",
+    /if \(tool === "write_file"\) return \{ \.\.\.base, path: filePath, content: String\(action\.content \?\? ""\), approvalGranted: true, expectedModifiedAt: readState\.get\(versionKey\(filePath\)\) \};/.test(chatWired),
+  );
+  check(
+    "an apply_patch carries the remembered version too",
+    /if \(tool === "apply_patch"\) return \{ \.\.\.base, path: filePath, edits: [^}]*expectedModifiedAt: readState\.get\(versionKey\(filePath\)\) \};/.test(chatWired),
+  );
+  check(
+    "the remembered version is keyed by folder as well as path",
+    /const versionKey = \(value\) => `\$\{folder\.root\}/.test(chatWired),
+  );
+  check(
+    "a write updates the remembered version so a second edit in the round is checked",
+    /if \(nextModified\) readState\.set\(versionKey\(filePath\), nextModified\)/.test(chatWired),
+  );
+  check(
+    "the model is told what a modified-by-another-writer refusal means",
+    /If a write says the file was modified by another writer, the file changed since you read it/.test(chatWired),
+  );
+
+  // And the server contract those calls rely on actually holds.
+  const fileManagerLocal = require(fileManagerPath);
+  const versionRoot = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "chat-version-"));
+  const versionFile = path.join(versionRoot, "v.js");
+  fs.writeFileSync(versionFile, "const x = 1;\n");
+  const firstRead = await fileManagerLocal.readWorkFile({ root: versionRoot, filePath: "v.js" });
+  let matchedWrite = false;
+  try {
+    const saved = await fileManagerLocal.writeWorkFile({ root: versionRoot, filePath: "v.js", content: "const x = 2;\n", approvalGranted: true, expectedModifiedAt: firstRead.modifiedAt });
+    matchedWrite = saved.saved === true;
+  } catch { matchedWrite = false; }
+  check("a write at the version the model read is accepted", matchedWrite);
+  // A rewrite in the same millisecond keeps the same mtime, so the change has to
+  // be old enough to be visible — otherwise this check is flaky, not the server.
+  fs.writeFileSync(versionFile, "const x = 99; // changed underneath\n");
+  const future = new Date(Date.now() + 5000);
+  fs.utimesSync(versionFile, future, future);
+  let staleStatus = null;
+  try {
+    await fileManagerLocal.writeWorkFile({ root: versionRoot, filePath: "v.js", content: "const x = 2;\n", approvalGranted: true, expectedModifiedAt: firstRead.modifiedAt });
+  } catch (error) { staleStatus = error?.statusCode ?? null; }
+  check("a write at a stale version is refused with 409", staleStatus === 409, `status ${staleStatus}`);
+  fs.rmSync(versionRoot, { recursive: true, force: true });
+
   section("a clipped read is labelled a prefix, not the whole file");
 
   // A read_file result is cut at 4000 characters, which for any real file is a
