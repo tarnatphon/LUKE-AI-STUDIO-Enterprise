@@ -308,21 +308,76 @@ function parseWorkActions(content) {
 }
 
 /**
+ * Parse the JSON a model put in a tool call's `arguments`.
+ *
+ * Small local models do not always emit clean JSON: a trailing comma, a
+ * truncated object, a single-quoted string or a wrapped "```json" fence are all
+ * common. `JSON.parse` rejects each of them, and the old code answered every
+ * rejection with `{}` — so a call that said `{"path":"a.js"}` arrived as a call
+ * with no path, and the model was told "a path is required" about a path it had
+ * plainly supplied. That sends it off to fix the wrong thing, or to retry the
+ * same call, which fails identically.
+ *
+ * Returns `{ args, error }`: `error` is null when the text parsed, and a short
+ * reason when it did not, so the caller can say what was wrong instead of
+ * pretending the model omitted every field.
+ */
+function parseToolArguments(raw) {
+  const text = String(raw ?? "").trim();
+  if (!text) return { args: {}, error: null };
+  const accept = (value) => {
+    if (Array.isArray(value)) return value.length ? { args: value[0], error: null } : { args: {}, error: "the arguments were an empty array" };
+    if (value && typeof value === "object") return { args: value, error: null };
+    return null;
+  };
+  const direct = (() => {
+    try { return { args: JSON.parse(text), error: null }; } catch { return null; }
+  })();
+  if (direct) {
+    // Some backends double-encode the object as a JSON string: `"{\"a\":1}"`.
+    // Unwrap before the brace scan, which would otherwise pick up the escaped
+    // braces inside the string and repair nothing.
+    if (typeof direct.args === "string") {
+      const nested = parseToolArguments(direct.args);
+      if (nested.error === null) return nested;
+    }
+    const accepted = accept(direct.args);
+    if (accepted) return accepted;
+  }
+  // A fenced block, or prose before/after the object: take the outermost braces.
+  const first = text.indexOf("{");
+  const last = text.lastIndexOf("}");
+  if (first !== -1 && last > first) {
+    const slice = text.slice(first, last + 1);
+    for (const candidate of [slice, slice.replace(/,\s*([}\]])/g, "$1")]) {
+      try {
+        const accepted = accept(JSON.parse(candidate));
+        if (accepted) return accepted;
+      } catch { /* try the next repair */ }
+    }
+    // Single-quoted keys/values, as some models emit.
+    const requoted = slice.replace(/'([^'\\]*(?:\\.[^'\\]*)*)'/g, (match, inner) => `"${inner.replace(/"/g, '\\"')}"`);
+    try {
+      const accepted = accept(JSON.parse(requoted.replace(/,\s*([}\]])/g, "$1")));
+      if (accepted) return accepted;
+    } catch { /* fall through to the error */ }
+    return { args: {}, error: "the arguments were not valid JSON" };
+  }
+  return { args: {}, error: "the arguments were not valid JSON" };
+}
+
+/**
  * Convert a native function-calling `tool_call` (Path B) into the action object
  * `executeChatFolderActions` already expects. The schemas in agent-tools.mjs use
  * the same parameter names the executor reads (path, content, pattern, edits,
  * command, tasks, ...), so the parsed arguments spread straight onto `tool`.
+ * `argumentError` is carried through so a malformed call is reported as
+ * malformed rather than as a call that omitted everything.
  */
 function toolCallToAction(call) {
   const fn = call?.function || {};
-  let args = {};
-  try {
-    const parsed = JSON.parse(String(fn.arguments || "{}"));
-    args = parsed && typeof parsed === "object" ? parsed : {};
-  } catch {
-    args = {};
-  }
-  return { tool: String(fn.name || ""), ...args };
+  const { args, error } = parseToolArguments(fn.arguments);
+  return { tool: String(fn.name || ""), ...args, argumentError: error };
 }
 
 /**
@@ -2572,6 +2627,15 @@ function TextChat({
       const base = chatFolder
         ? { root, projectId: `chat:${chatScope}`, grantId: chatFolder.grantId }
         : { root, projectId: activeProject?.id, grantId: activeProject?.folderGrants?.[root] };
+      if (action.argumentError) {
+        results.push({
+          index,
+          tool,
+          ok: false,
+          error: `The arguments for this call could not be read (${action.argumentError}). Send one JSON object with the tool's parameters.`,
+        });
+        continue;
+      }
       if (!root) {
         results.push({ index, tool, ok: false, error: "No granted Source Folder is attached to this Work project." });
         continue;
@@ -2688,6 +2752,18 @@ function TextChat({
         })).filter((task) => task.text);
         setWorkTasks(normalised);
         results.push({ index, tool, ok: true, tasks: normalised.length });
+        continue;
+      }
+      // A call whose arguments could not be parsed is not a call that omitted
+      // every field. Say which one it is, or the model "fixes" a path it had
+      // already supplied and retries into the same wall.
+      if (action.argumentError) {
+        results.push({
+          index,
+          tool,
+          ok: false,
+          error: `The arguments for this call could not be read (${action.argumentError}). Send one JSON object with the tool's parameters, for example {"path":"relative/file.js"}.`,
+        });
         continue;
       }
       if (!["list_directory", "read_file", "write_file", "apply_patch", "create_file", "search_code", "repo_map", "find_symbol", "read_outline", "run_check", "terminal", "review_diff"].includes(tool)) {

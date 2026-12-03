@@ -489,6 +489,58 @@ function section(title) {
     /if \(tool === "repo_map"\) return \{ \.\.\.base, limit: Number\(action\.limit\) \|\| 0 \};/.test(chatsExec),
   );
 
+  section("tool arguments: messy JSON is repaired, unreadable JSON is reported");
+
+  // Small local models emit trailing commas, single quotes, fences, prose around
+  // the object, and sometimes double-encode it. Every one of those used to parse
+  // to `{}`, so `{"path":"a.js"}` arrived as a call with no path and the model was
+  // told "a path is required" about a path it had just supplied.
+  const chatsForArgs = fs.readFileSync(chatPath, "utf8");
+  const argStart = chatsForArgs.indexOf("function parseToolArguments(raw) {");
+  const argEnd = chatsForArgs.indexOf("\nfunction toolCallToAction(call) {");
+  check("TextChat has a dedicated tool-argument parser", argStart !== -1 && argEnd > argStart);
+  const argModulePath = path.join(require("node:os").tmpdir(), `chat-args-${process.pid}.mjs`);
+  fs.writeFileSync(argModulePath, `${chatsForArgs.slice(argStart, argEnd)}\nexport { parseToolArguments };\n`);
+  const { parseToolArguments } = await import(`file://${argModulePath}`);
+  fs.rmSync(argModulePath, { force: true });
+
+  const argCases = [
+    ["a clean object", "{\"path\":\"a.js\"}", "a.js", null],
+    ["a trailing comma", "{\"path\":\"a.js\",}", "a.js", null],
+    ["single quotes", "{'path':'a.js'}", "a.js", null],
+    ["a fenced block", "```json\n{\"path\":\"a.js\"}\n```", "a.js", null],
+    ["prose around the object", "here: {\"path\":\"a.js\"} done", "a.js", null],
+    ["a double-encoded string", JSON.stringify(JSON.stringify({ path: "a.js" })), "a.js", null],
+    ["an array wrapper", "[{\"path\":\"a.js\"}]", "a.js", null],
+  ];
+  for (const [label, raw, want, wantError] of argCases) {
+    const parsed = parseToolArguments(raw);
+    check(
+      `parses ${label}`,
+      (parsed.args?.path ?? null) === want && parsed.error === wantError,
+      JSON.stringify(parsed),
+    );
+  }
+  const truncatedArgs = parseToolArguments("{\"path\":\"a.js\"");
+  check(
+    "truncated JSON is reported, not silently treated as no arguments",
+    truncatedArgs.error !== null && Object.keys(truncatedArgs.args).length === 0,
+    JSON.stringify(truncatedArgs),
+  );
+  check(
+    "empty arguments stay a clean no-op, not an error",
+    parseToolArguments("").error === null && parseToolArguments("   ").error === null,
+  );
+  check(
+    "a malformed call is carried to the executor as argumentError",
+    /argumentError: error/.test(chatsForArgs),
+  );
+  check(
+    "both executors report a malformed call instead of a missing path",
+    (chatsForArgs.match(/if \(action\.argumentError\) \{/g) || []).length === 2
+      && /could not be read/.test(chatsForArgs),
+  );
+
   section("write_file: a blank write must not wipe an existing file");
 
   // A truncated or malformed tool call arrives with no `content`, the executor
