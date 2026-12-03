@@ -288,6 +288,10 @@ function section(title) {
     /value\.entries\.length/.test(chat) && /dirs/.test(chat) && /entr/.test(chat),
   );
   check(
+    "list_directory shows each entry's full path, not just its name",
+    /entry\?\.path \?\? entry\?\.name/.test(chat),
+  );
+  check(
     "read_file shows the document source format when present",
     /value\.sourceFormat/.test(chat) && /sourceFormat\} document/.test(chat),
   );

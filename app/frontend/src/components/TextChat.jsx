@@ -392,7 +392,10 @@ ${value.content}${note}`;
       const count = `${value.entries.length} entr${value.entries.length === 1 ? "y" : "ies"}${dirs ? ` (${dirs} director${dirs === 1 ? "y" : "ies"})` : ""}`;
       return `${count}
 ${value.entries
-        .map((entry) => (entry && entry.isDirectory ? `${entry.name}/` : (entry?.name ?? String(entry))))
+        .map((entry) => {
+          const label = entry?.path ?? entry?.name ?? String(entry);
+          return entry && entry.isDirectory ? `${label}/` : label;
+        })
         .join("\n")}`;
     }
     if (tool === "search_code" && typeof value === "object") {
