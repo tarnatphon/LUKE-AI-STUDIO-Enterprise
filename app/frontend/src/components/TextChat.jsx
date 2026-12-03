@@ -295,16 +295,72 @@ function encodeAudioBufferAsWav(audioBuffer) {
 
 function parseWorkActions(content) {
   const actions = [];
-  const pattern = /```luke-actions\s*([\s\S]*?)```/gi;
+  // Path A is the fallback whenever tool-calling is off or the model answers in
+  // prose, so it has to survive what a model actually writes: prose inside the
+  // fence, a trailing comma, single quotes, and — because the payload is a
+  // JSON *string* containing a whole file — a ```js fence nested inside the
+  // content. A lazy `[\s\S]*?` stops at that inner closing fence and leaves a
+  // truncated object, which `JSON.parse` then rejected into an empty batch, so
+  // the action was dropped and the turn answered with nothing.
+  const text = String(content || "");
+  const open = /```luke-actions[^\n]*\n/gi;
   let match;
-  while ((match = pattern.exec(String(content || "")))) {
-    try {
-      const parsed = JSON.parse(match[1].trim());
+  while ((match = open.exec(text))) {
+    const bodyStart = match.index + match[0].length;
+    for (const body of candidateActionBodies(text, bodyStart)) {
+      const parsed = parseJsonLoosely(body);
       const batch = Array.isArray(parsed) ? parsed : parsed?.actions;
-      if (Array.isArray(batch)) actions.push(...batch);
-    } catch {}
+      if (Array.isArray(batch) && batch.length) {
+        actions.push(...batch);
+        // Continue scanning after this block, not from inside it.
+        open.lastIndex = Math.max(open.lastIndex, bodyStart + body.length + 3);
+        break;
+      }
+    }
   }
   return actions.slice(0, 8);
+}
+
+/**
+ * Bodies to try for one ```luke-actions block, longest first.
+ *
+ * 1. up to the last closing fence in the remaining text (keeps a nested fence
+ *    inside a JSON string intact),
+ * 2. up to the first closing fence (the old behaviour, for a block whose body
+ *    really does end at the first fence),
+ * 3. just the `{...}` span, when the body has prose around the object.
+ */
+function candidateActionBodies(text, bodyStart) {
+  const rest = text.slice(bodyStart);
+  const bodies = [];
+  const push = (value) => {
+    const trimmed = String(value || "").trim();
+    if (trimmed && !bodies.includes(trimmed)) bodies.push(trimmed);
+  };
+  const lastFence = rest.lastIndexOf("```");
+  if (lastFence > 0) push(rest.slice(0, lastFence));
+  const firstFence = rest.indexOf("```");
+  if (firstFence > 0) push(rest.slice(0, firstFence));
+  const braceStart = rest.indexOf("{");
+  const braceEnd = rest.lastIndexOf("}");
+  if (braceStart !== -1 && braceEnd > braceStart) push(rest.slice(braceStart, braceEnd + 1));
+  return bodies;
+}
+
+/**
+ * Parse a JSON string the way a tolerant reader would: as-is first, then with
+ * trailing commas removed, then with single quotes requoted. Returns undefined
+ * when none of those read, so the caller can try the next candidate body.
+ */
+function parseJsonLoosely(value) {
+  const text = String(value ?? "").trim();
+  if (!text) return undefined;
+  const attempts = [text, text.replace(/,\s*([}\]])/g, "$1")];
+  for (const attempt of attempts) {
+    try { return JSON.parse(attempt); } catch { /* next */ }
+  }
+  const requoted = text.replace(/'([^'\\]*(?:\\.[^'\\]*)*)'/g, (_match, inner) => `"${inner.replace(/"/g, '\\"')}"`);
+  try { return JSON.parse(requoted.replace(/,\s*([}\]])/g, "$1")); } catch { return undefined; }
 }
 
 /**

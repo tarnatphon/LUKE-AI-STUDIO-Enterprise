@@ -489,6 +489,46 @@ function section(title) {
     /if \(tool === "repo_map"\) return \{ \.\.\.base, limit: Number\(action\.limit\) \|\| 0 \};/.test(chatsExec),
   );
 
+  section("Path A: the fenced-block parser survives what models write");
+
+  // Path A is the fallback whenever tool-calling is off or the model answers in
+  // prose. It matched ```luke-actions blocks with a lazy `[\s\S]*?`, so a
+  // payload containing a nested ```js fence (i.e. writing a markdown file) was
+  // cut at the inner fence and the whole action was dropped; and any messy JSON
+  // was swallowed by a bare `catch {}`. Both ended with the turn doing nothing.
+  const pathSrc = fs.readFileSync(chatPath, "utf8");
+  const pStart = pathSrc.indexOf("function parseWorkActions(content) {");
+  const pEnd = pathSrc.indexOf("\n/**", pathSrc.indexOf("function parseJsonLoosely(value) {"));
+  check("TextChat has a candidate-body action parser", pStart !== -1 && pEnd > pStart);
+  const workPath = path.join(require("node:os").tmpdir(), `chat-path-a-${process.pid}.mjs`);
+  fs.writeFileSync(workPath, `${pathSrc.slice(pStart, pEnd)}\nexport { parseWorkActions };\n`);
+  const { parseWorkActions } = await import(`file://${workPath}`);
+  fs.rmSync(workPath, { force: true });
+
+  const fence = "```luke-actions\n";
+  const pathCases = [
+    ["a clean block", `${fence}{"actions":[{"tool":"write_file","path":"a.js","content":"x"}]}\n\`\`\``, 1],
+    ["a trailing comma", `${fence}{"actions":[{"tool":"read_file","path":"a.js"},]}\n\`\`\``, 1],
+    ["single quotes", `${fence}{'actions':[{'tool':'read_file','path':'a.js'}]}\n\`\`\``, 1],
+    ["prose around the object", `${fence}Here you go: {"actions":[{"tool":"read_file","path":"a.js"}]}\n\`\`\``, 1],
+    ["a nested code fence in the content", `${fence}{"actions":[{"tool":"write_file","path":"a.md","content":"\`\`\`js\\ncode\\n\`\`\`"}]}\n\`\`\``, 1],
+    ["a bare array", `${fence}[{"tool":"read_file","path":"a.js"}]\n\`\`\``, 1],
+    ["no block at all", "just prose", 0],
+    ["an empty batch", `${fence}{"actions":[]}\n\`\`\``, 0],
+  ];
+  for (const [label, text, want] of pathCases) {
+    const got = parseWorkActions(text).length;
+    check(`Path A parses ${label}`, got === want, `got ${got}, want ${want}`);
+  }
+  const nestedParsed = parseWorkActions(`${fence}{"actions":[{"tool":"write_file","path":"a.md","content":"\`\`\`js\\ncode\\n\`\`\`"}]}\n\`\`\``);
+  check(
+    "a nested fence survives intact inside the written content",
+    nestedParsed[0]?.content === "```js\ncode\n```",
+    JSON.stringify(nestedParsed[0]?.content),
+  );
+  const twoBlocks = `${fence}{"actions":[{"tool":"read_file","path":"a"}]}\n\`\`\`\nand\n${fence}{"actions":[{"tool":"read_file","path":"b"}]}\n\`\`\``;
+  check("two fence blocks each contribute their actions", parseWorkActions(twoBlocks).length === 2);
+
   section("tool arguments: messy JSON is repaired, unreadable JSON is reported");
 
   // Small local models emit trailing commas, single quotes, fences, prose around
