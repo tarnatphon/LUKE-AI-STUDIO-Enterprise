@@ -428,7 +428,11 @@ ${value.entries
     }
     if (tool === "find_symbol" && typeof value === "object") {
       const lines = [];
-      if (value.exactMatch === false) {
+      const hasDefinitions = Array.isArray(value.definitions) && value.definitions.length > 0;
+      const hasUsages = Array.isArray(value.usages) && value.usages.length > 0;
+      if (!hasDefinitions && !hasUsages) {
+        lines.push("no matches found");
+      } else if (value.exactMatch === false) {
         lines.push("no exact match; showing partial matches");
       }
       if (Array.isArray(value.definitions) && value.definitions.length) {

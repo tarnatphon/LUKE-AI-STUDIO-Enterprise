@@ -291,6 +291,10 @@ function section(title) {
     /value\.exactMatch === false/.test(chat) && /no exact match; showing partial matches/.test(chat),
   );
   check(
+    "find_symbol says no matches found when there are none at all",
+    /no matches found/.test(chat) && /!hasDefinitions && !hasUsages/.test(chat),
+  );
+  check(
     "a timed-out terminal command shows the server's recovery hint",
     /value\.hint/.test(chat) && /note \+=/.test(chat) && /value\.hint/.test(chat),
   );
