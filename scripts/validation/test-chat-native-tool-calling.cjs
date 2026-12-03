@@ -296,6 +296,10 @@ function section(title) {
     /value\.sourceFormat/.test(chat) && /sourceFormat\} document/.test(chat),
   );
   check(
+    "read_file flags a read-only document so the model does not edit it as text",
+    /value\.readOnly/.test(chat) && /read-only/.test(chat),
+  );
+  check(
     "read_file shows the file's modification time when present",
     /value\.modifiedAt/.test(chat) && /modified \$\{value\.modifiedAt\}/.test(chat),
   );

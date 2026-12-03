@@ -378,7 +378,7 @@ function formatChatToolResults(results) {
       if (typeof value === "object" && typeof value.content === "string") {
         const lineCount = value.content.split("\n").length;
         const meta = [value.filePath, `${value.size ?? "?"} bytes`, `${lineCount} line${lineCount === 1 ? "" : "s"}`, value.modifiedAt ? `modified ${value.modifiedAt}` : null].filter(Boolean).join(" — ");
-        const fmt = value.sourceFormat ? ` (${value.sourceFormat} document)` : "";
+        const fmt = value.sourceFormat ? ` (${value.sourceFormat} document${value.readOnly ? ", read-only" : ""})` : "";
         const note = value.truncated
           ? "\n[file content was truncated by the server; use read_outline for its structure or read a smaller file]"
           : "";
