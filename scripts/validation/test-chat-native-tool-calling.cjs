@@ -489,6 +489,60 @@ function section(title) {
     /if \(tool === "repo_map"\) return \{ \.\.\.base, limit: Number\(action\.limit\) \|\| 0 \};/.test(chatsExec),
   );
 
+  section("two attached folders: a call must say which one it means");
+
+  // The prompt lists every attached folder's files, but the executor pinned
+  // every call to the first writable folder. With two attached, both holding
+  // `src/index.js`, a read the model aimed at the read-only folder silently
+  // returned the other folder's file. The call has to name its folder instead.
+  const multiSrc = fs.readFileSync(chatPath, "utf8");
+  check(
+    "a call can name its folder",
+    /const folderFor = \(action\) => \{/.test(multiSrc) && /action\?\.folder \?\? action\?\.root/.test(multiSrc),
+  );
+  check(
+    "folder resolution is per call, not once for the whole round",
+    /const chosen = chatFolders\.length > 1 \? folderFor\(action\) : folder;/.test(multiSrc),
+  );
+  check(
+    "an unnamed folder with more than one attached is refused, not guessed",
+    /so this call has to say which one it means/.test(multiSrc),
+  );
+  check(
+    "a folder that is not attached is reported as such",
+    /is not an attached folder/.test(multiSrc),
+  );
+  check(
+    "the remembered file version is keyed by the folder the call chose",
+    /versionKey\(activeFolder\.root, filePath\)/.test(multiSrc)
+      && !/readState\.get\(versionKey\(filePath\)\)/.test(multiSrc),
+  );
+  check(
+    "the prompt tells the model to name its folder when several are attached",
+    /every tool call must say which one it means/.test(multiSrc),
+  );
+
+  // The schema has to advertise the field, or a native call cannot carry it.
+  const writableForFolder = toolsMod.buildChatFolderTools({ canWrite: true });
+  const folderTools = writableForFolder
+    .filter((t) => t.function.parameters.properties.folder)
+    .map((t) => t.function.name);
+  check(
+    "every filesystem tool advertises the folder parameter",
+    ["list_directory", "read_file", "search_code", "repo_map", "find_symbol", "read_outline",
+      "review_diff", "write_file", "apply_patch", "create_file", "run_check", "terminal"]
+      .every((name) => folderTools.includes(name)),
+    `got ${JSON.stringify(folderTools)}`,
+  );
+  check(
+    "update_tasks does not ask for a folder (it touches no filesystem)",
+    !folderTools.includes("update_tasks"),
+  );
+  check(
+    "the folder parameter is declared once per tool, not leaked into a nested object",
+    writableForFolder.every((t) => (JSON.stringify(t.function.parameters.properties).match(/"folder"/g) || []).length <= 1),
+  );
+
   section("a write is checked against the version the model actually read");
 
   // The server has always refused a write whose `expectedModifiedAt` is stale
@@ -499,23 +553,23 @@ function section(title) {
   check(
     "the executor remembers the version of every file it reads",
     /const readState = readStateRef\.current/.test(chatWired)
-      && /readState\.set\(versionKey\(filePath\), data\.file\.modifiedAt\)/.test(chatWired),
+      && /readState\.set\(versionKey\(activeFolder\.root, filePath\), data\.file\.modifiedAt\)/.test(chatWired),
   );
   check(
     "a write_file carries the remembered version",
-    /if \(tool === "write_file"\) return \{ \.\.\.base, path: filePath, content: String\(action\.content \?\? ""\), approvalGranted: true, expectedModifiedAt: readState\.get\(versionKey\(filePath\)\) \};/.test(chatWired),
+    /if \(tool === "write_file"\) return \{ \.\.\.base, path: filePath, content: String\(action\.content \?\? ""\), approvalGranted: true, expectedModifiedAt: readState\.get\(versionKey\(activeFolder\.root, filePath\)\) \};/.test(chatWired),
   );
   check(
     "an apply_patch carries the remembered version too",
-    /if \(tool === "apply_patch"\) return \{ \.\.\.base, path: filePath, edits: [^}]*expectedModifiedAt: readState\.get\(versionKey\(filePath\)\) \};/.test(chatWired),
+    /if \(tool === "apply_patch"\) return \{ \.\.\.base, path: filePath, edits: [^}]*expectedModifiedAt: readState\.get\(versionKey\(activeFolder\.root, filePath\)\) \};/.test(chatWired),
   );
   check(
     "the remembered version is keyed by folder as well as path",
-    /const versionKey = \(value\) => `\$\{folder\.root\}/.test(chatWired),
+    /const versionKey = \(rootValue, value\) => `\$\{rootValue\}/.test(chatWired),
   );
   check(
     "a write updates the remembered version so a second edit in the round is checked",
-    /if \(nextModified\) readState\.set\(versionKey\(filePath\), nextModified\)/.test(chatWired),
+    /if \(nextModified\) readState\.set\(versionKey\(activeFolder\.root, filePath\), nextModified\)/.test(chatWired),
   );
   check(
     "the model is told what a modified-by-another-writer refusal means",

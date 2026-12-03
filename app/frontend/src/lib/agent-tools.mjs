@@ -17,6 +17,13 @@
 const stringParam = (description, extra = {}) => ({ type: "string", description, ...extra });
 const numberParam = (description, extra = {}) => ({ type: "number", description, ...extra });
 
+/**
+ * Which approved folder a call means. Only meaningful when more than one is
+ * attached: a relative path can exist in both, so the folder has to be named.
+ * Optional in the schema because a single attached folder needs no choosing.
+ */
+const folderParam = (description) => ({ type: "string", description });
+
 /** One tool, in the OpenAI/llama-server function-calling shape. */
 const tool = (name, description, parameters) => ({
   type: "function",
@@ -33,12 +40,12 @@ export function buildChatFolderTools({ canWrite = false } = {}) {
     tool(
       "list_directory",
       "List the files and folders inside the approved folder, or inside a subfolder when a relative path is given.",
-      { path: stringParam("Optional subfolder path relative to the approved folder. Omit to list the folder root.") },
+      { path: stringParam("Optional subfolder path relative to the approved folder. Omit to list the folder root."), folder: folderParam("Which approved folder this call means, as one of the attached folder roots. Required when more than one folder is attached; omit it when only one is.") },
     ),
     tool(
       "read_file",
       "Read one file inside the approved folder by its relative path.",
-      { path: stringParam("Path relative to the approved folder.", { required: true }) },
+      { path: stringParam("Path relative to the approved folder.", { required: true }), folder: folderParam("Which approved folder this call means, as one of the attached folder roots. Required when more than one folder is attached; omit it when only one is.") },
     ),
     tool(
       "search_code",
@@ -46,12 +53,13 @@ export function buildChatFolderTools({ canWrite = false } = {}) {
       {
         pattern: stringParam("Regex pattern to search for.", { required: true }),
         limit: numberParam("Maximum results to return (1-8).", { minimum: 1, maximum: 8 }),
+        folder: folderParam("Which approved folder this call means, as one of the attached folder roots. Required when more than one folder is attached; omit it when only one is."),
       },
     ),
     tool(
       "repo_map",
       "Return a shaped map of the approved folder so the project can be understood without reading every file.",
-      { limit: numberParam("Maximum characters of the map to return. Omit it for the default (the whole map unless the folder is very large).") },
+      { limit: numberParam("Maximum characters of the map to return. Omit it for the default (the whole map unless the folder is very large).") , folder: folderParam("Which approved folder this call means, as one of the attached folder roots. Required when more than one folder is attached; omit it when only one is.") },
     ),
     tool(
       "find_symbol",
@@ -59,17 +67,18 @@ export function buildChatFolderTools({ canWrite = false } = {}) {
       {
         name: stringParam("Symbol name to look for.", { required: true }),
         limit: numberParam("Maximum results to return."),
+        folder: folderParam("Which approved folder this call means, as one of the attached folder roots. Required when more than one folder is attached; omit it when only one is."),
       },
     ),
     tool(
       "read_outline",
       "Return the skeleton (headings/structure) of one file without reading it all.",
-      { path: stringParam("Path relative to the approved folder.", { required: true }) },
+      { path: stringParam("Path relative to the approved folder.", { required: true }), folder: folderParam("Which approved folder this call means, as one of the attached folder roots. Required when more than one folder is attached; omit it when only one is.") },
     ),
     tool(
       "review_diff",
       "Read a file so its current content can be reviewed before changing it.",
-      { path: stringParam("Path relative to the approved folder.", { required: true }) },
+      { path: stringParam("Path relative to the approved folder.", { required: true }), folder: folderParam("Which approved folder this call means, as one of the attached folder roots. Required when more than one folder is attached; omit it when only one is.") },
     ),
   ];
 
@@ -83,6 +92,7 @@ export function buildChatFolderTools({ canWrite = false } = {}) {
       {
         path: stringParam("Path relative to the approved folder.", { required: true }),
         content: stringParam("The complete new file content.", { required: true }),
+        folder: folderParam("Which approved folder this call means, as one of the attached folder roots. Required when more than one folder is attached; omit it when only one is."),
       },
     ),
     tool(
@@ -90,6 +100,7 @@ export function buildChatFolderTools({ canWrite = false } = {}) {
       "Apply targeted edits to an existing file inside the approved folder. Asks the user for approval first.",
       {
         path: stringParam("Path relative to the approved folder.", { required: true }),
+        folder: folderParam("Which approved folder this call means, as one of the attached folder roots. Required when more than one folder is attached; omit it when only one is."),
         edits: {
           type: "array",
           description: "Ordered edits to apply, in the order they should be applied. Each edit has an \"op\" plus the fields that op needs; \"old\" and \"anchor\" must match the file EXACTLY, including indentation.",
@@ -115,6 +126,7 @@ export function buildChatFolderTools({ canWrite = false } = {}) {
       {
         path: stringParam("Path relative to the approved folder.", { required: true }),
         content: stringParam("The file content to write.", { required: true }),
+        folder: folderParam("Which approved folder this call means, as one of the attached folder roots. Required when more than one folder is attached; omit it when only one is."),
       },
     ),
     tool(
@@ -123,6 +135,7 @@ export function buildChatFolderTools({ canWrite = false } = {}) {
       {
         commandId: stringParam("The id of the check to run, exactly as listed under \"Verification commands available\" (e.g. \"npm-test\", \"pytest\", \"cargo-test\").", { required: true }),
         timeoutMs: numberParam("Timeout in milliseconds."),
+        folder: folderParam("Which approved folder this call means, as one of the attached folder roots. Required when more than one folder is attached; omit it when only one is."),
       },
     ),
     tool(
@@ -130,6 +143,7 @@ export function buildChatFolderTools({ canWrite = false } = {}) {
       "Run a bounded shell command inside the approved folder (e.g. ls, cat, git status, npm test). Asks the user for approval before anything that changes state.",
       {
         command: stringParam("The shell command to run, relative to the approved folder.", { required: true }),
+        folder: folderParam("Which approved folder this call means, as one of the attached folder roots. Required when more than one folder is attached; omit it when only one is."),
       },
     ),
     tool(

@@ -2812,15 +2812,41 @@ function TextChat({
     if (!folder) {
       return capChatToolResults(formatChatToolResults([{ tool: "write_file", ok: false, error: "No approved folder is attached to this chat." }]), MAX_WORK_TOOL_RESULT_CHARS);
     }
+    // A call may name the folder it means. The prompt lists every approved
+    // folder's files, so with two attached the model can be looking at one and
+    // have its call land in the other: both can hold `src/index.js`, and the
+    // old code silently picked the first writable one. If the model names a
+    // folder, honour it; if it names none and there is more than one, say so
+    // rather than guess.
+    const folderFor = (action) => {
+      const named = String(action?.folder ?? action?.root ?? "").trim();
+      if (!named) return null;
+      return chatFolders.find((entry) => entry.root === named) || null;
+    };
     const results = [];
-    const base = { conversationId: chatScope, root: folder.root, grantId: folder.grantId };
-    // A relative path means nothing without its folder: two approved folders can
-    // hold `src/index.js`, so the remembered version is keyed by both.
-    const versionKey = (value) => `${folder.root}\u0000${value}`;
+    const versionKey = (rootValue, value) => `${rootValue}\u0000${value}`;
     for (const [index, rawAction] of actions.entries()) {
       const action = rawAction && typeof rawAction === "object" ? rawAction : {};
       const tool = String(action.tool || "");
       const filePath = String(action.path || "");
+      const chosen = chatFolders.length > 1 ? folderFor(action) : folder;
+      if (chatFolders.length > 1 && !chosen) {
+        // Distinguish "you named a folder that is not attached" from "you named
+        // none" — the first is a typo to correct, the second is a missing field.
+        const namedValue = String(action.folder ?? action.root ?? "").trim();
+        results.push({
+          index,
+          tool,
+          ok: false,
+          path: filePath,
+          error: namedValue
+            ? `"${namedValue}" is not an attached folder. Use one of ${chatFolders.map((entry) => entry.root).join(", ")}.`
+            : `${chatFolders.length} folders are attached, so this call has to say which one it means. Add "folder": to the call — one of ${chatFolders.map((entry) => entry.root).join(", ")}.`,
+        });
+        continue;
+      }
+      const activeFolder = chosen || folder;
+      const base = { conversationId: chatScope, root: activeFolder.root, grantId: activeFolder.grantId };
       // The plan is kept in the UI, not round-tripped through the model's
       // context: the agent posts it once and then only sends what changed.
       if (tool === "update_tasks") {
@@ -2854,7 +2880,7 @@ function TextChat({
       // change the folder — so they need a folder approved for editing. Reads
       // never prompt and never need it.
       const needsApproval = tool === "terminal" || tool === "run_check" || tool === "apply_patch" || tool === "create_file" || tool === "write_file";
-      if (needsApproval && !folder.canWrite) {
+      if (needsApproval && !activeFolder.canWrite) {
         results.push({ index, tool, ok: false, error: "This folder was approved as read-only. Attach it again and allow editing to change files." });
         continue;
       }
@@ -2873,11 +2899,11 @@ function TextChat({
         else if (tool === "apply_patch" || tool === "create_file") preview = `${filePath}${Array.isArray(action.edits) && action.edits.length ? ` (${action.edits.length} edit)` : ""}`;
         else if (tool === "write_file") {
           const content = String(action.content ?? "");
-          const existing = (folder.files || []).includes(filePath);
+          const existing = (activeFolder.files || []).includes(filePath);
           preview = `${existing ? "edit" : "create"} ${filePath} (${content.length.toLocaleString()} characters)`;
         }
         const approved = window.confirm(
-          `Allow LUKE AI to ${tool === "run_check" ? "run this check" : "make this change"}?\n\nFolder: ${folder.root}\n${preview ? `\n${preview}\n` : ""}\nNothing outside the approved folder can be touched.`
+          `Allow LUKE AI to ${tool === "run_check" ? "run this check" : "make this change"}?\n\nFolder: ${activeFolder.root}\n${preview ? `\n${preview}\n` : ""}\nNothing outside the approved folder can be touched.`
         );
         if (!approved) {
           results.push({ index, tool, ok: false, path: filePath, error: "User denied this action." });
@@ -2904,9 +2930,9 @@ function TextChat({
         if (tool === "search_code") return { ...base, query: String(action.pattern || action.query || ""), limit: Math.max(1, Math.min(8, Number(action.limit) || 5)), refresh: true };
         if (tool === "repo_map") return { ...base, limit: Number(action.limit) || 0 };
         if (tool === "find_symbol") return { ...base, name: String(action.name || action.symbol || ""), limit: Number(action.limit) || 20 };
-        if (tool === "apply_patch") return { ...base, path: filePath, edits: Array.isArray(action.edits) ? action.edits : [], expectedModifiedAt: readState.get(versionKey(filePath)) };
+        if (tool === "apply_patch") return { ...base, path: filePath, edits: Array.isArray(action.edits) ? action.edits : [], expectedModifiedAt: readState.get(versionKey(activeFolder.root, filePath)) };
         if (tool === "create_file") return { ...base, path: filePath, create: true, edits: [{ op: "set", content: String(action.content ?? "") }] };
-        if (tool === "write_file") return { ...base, path: filePath, content: String(action.content ?? ""), approvalGranted: true, expectedModifiedAt: readState.get(versionKey(filePath)) };
+        if (tool === "write_file") return { ...base, path: filePath, content: String(action.content ?? ""), approvalGranted: true, expectedModifiedAt: readState.get(versionKey(activeFolder.root, filePath)) };
         return { ...base, path: filePath };
       })();
       try {
@@ -2921,7 +2947,7 @@ function TextChat({
         let data = await response.json();
         if (tool === "terminal" && response.status === 403 && data.requiresApproval) {
           const approved = window.confirm(
-            `Allow LUKE AI to run this command?\n\n${String(data.preview?.command || action.command || "")}\n\nFolder: ${folder.root}\n\nNothing outside the approved folder can be touched.`
+            `Allow LUKE AI to run this command?\n\n${String(data.preview?.command || action.command || "")}\n\nFolder: ${activeFolder.root}\n\nNothing outside the approved folder can be touched.`
           );
           if (!approved) {
             results.push({ index, tool, ok: false, command: action.command, error: "User denied this command." });
@@ -2945,15 +2971,15 @@ function TextChat({
         // scored 1400-character chunk is not an answer to "where is this".
         // `results` stays the fallback for any endpoint that only has chunks.
         if ((tool === "read_file" || tool === "review_diff") && data.file?.modifiedAt) {
-          readState.set(versionKey(filePath), data.file.modifiedAt);
+          readState.set(versionKey(activeFolder.root, filePath), data.file.modifiedAt);
         }
         if ((tool === "write_file" || tool === "apply_patch" || tool === "create_file")) {
           // The write just moved the version on; keep the new one so a second
           // edit in the same round is checked against what we wrote, not what
           // we read before it.
           const nextModified = data.result?.modifiedAt;
-          if (nextModified) readState.set(versionKey(filePath), nextModified);
-          else readState.delete(versionKey(filePath));
+          if (nextModified) readState.set(versionKey(activeFolder.root, filePath), nextModified);
+          else readState.delete(versionKey(activeFolder.root, filePath));
         }
         const resultValue = tool === "search_code"
           ? {
@@ -3163,7 +3189,7 @@ function TextChat({
       : text;
     const displayText = text || (imageAttachments.length > 0 ? "Describe what is visible in the image." : "");
     const folderSummary = chatFolders.length
-      ? `[Using ${chatFolders.length} approved folder${chatFolders.length > 1 ? "s" : ""}: ${chatFolders.map((folder) => `${folder.root}${folder.canWrite ? " (editable)" : " (read-only)"}`).join(", ")}]`
+      ? `[Using ${chatFolders.length} approved folder${chatFolders.length > 1 ? "s" : ""}: ${chatFolders.map((folder) => `${folder.root}${folder.canWrite ? " (editable)" : " (read-only)"}`).join(", ")}.${chatFolders.length > 1 ? ` More than one folder is attached, so every tool call must say which one it means by adding "folder": "<one of those roots>". A call without it is refused — the same relative path can exist in both.` : ""}]`
       : "";
     // ── Keep the system prompt byte-stable ────────────────────────────────
     // llama.cpp runs with --cache-prompt, so a request whose beginning is
