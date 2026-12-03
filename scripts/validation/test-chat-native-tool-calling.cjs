@@ -267,6 +267,10 @@ function section(title) {
     /value\.failureSignals/.test(chat) && /failures:/.test(chat),
   );
   check(
+    "a check/terminal result flags when the server truncated the output",
+    /value\.truncated/.test(chat) && /output truncated by the server/.test(chat),
+  );
+  check(
     "a check/terminal result shows the resolved command that ran",
     /value\.command/.test(chat) && /\$\{value\.command\}: /.test(chat),
   );

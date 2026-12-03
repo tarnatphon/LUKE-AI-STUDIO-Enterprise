@@ -503,7 +503,8 @@ ${value.entries
         ? `failures:\n${value.failureSignals.map((signal) => `  ${signal}`).join("\n")}`
         : "";
       const command = typeof value.command === "string" && value.command ? `${value.command}: ` : "";
-      return `${command}${status}${note}${failures ? `\n${failures}` : ""}${output ? `\n${output}` : ""}`;
+      const truncatedNote = value.truncated ? "\n[output truncated by the server; re-run with narrower output for the rest]" : "";
+      return `${command}${status}${note}${failures ? `\n${failures}` : ""}${output ? `\n${output}` : ""}${truncatedNote}`;
     }
     return renderValue(value);
   };
