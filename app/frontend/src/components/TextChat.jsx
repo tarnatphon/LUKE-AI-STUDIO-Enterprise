@@ -330,6 +330,19 @@ function toolCallToAction(call) {
  * the agent did rather than only the results. Each call renders as
  * `tool(primary-arg)` — the path, command, pattern or id that identifies it.
  */
+/**
+ * A write whose content is missing, empty or only whitespace would replace the
+ * file with nothing. That is what a truncated or malformed tool call looks
+ * like, not an instruction to clear a file, and it loses the user's work while
+ * reporting success. Both executors refuse it before asking anyone to approve.
+ */
+const BLANK_WRITE_REFUSAL = "This write has no content, so it would replace the file with nothing. Send the complete new content, or use apply_patch to change specific lines.";
+
+function isBlankWrite(tool, action) {
+  if (tool !== "write_file" && tool !== "create_file") return false;
+  return String(action?.content ?? "").trim().length === 0;
+}
+
 function summariseCalls(actions) {
   return (Array.isArray(actions) ? actions : [])
     .map((action) => {
@@ -2587,6 +2600,10 @@ function TextChat({
         results.push({ index, tool, ok: false, error: "User denied this action." });
         continue;
       }
+      if (isBlankWrite(tool, action)) {
+        results.push({ index, tool, ok: false, path: action.path || "", error: BLANK_WRITE_REFUSAL });
+        continue;
+      }
       const endpoint = chatFolder
         ? {
             list_directory: "/api/chat/folder/tree",
@@ -2688,6 +2705,10 @@ function TextChat({
       // Path-based tools need a path relative to the approved folder.
       if (!["terminal", "run_check", "search_code", "repo_map", "find_symbol", "list_directory"].includes(tool) && !filePath) {
         results.push({ index, tool, ok: false, error: "A path relative to the approved folder is required." });
+        continue;
+      }
+      if (isBlankWrite(tool, action)) {
+        results.push({ index, tool, ok: false, path: filePath, error: BLANK_WRITE_REFUSAL });
         continue;
       }
       if (needsApproval && tool !== "terminal") {

@@ -489,6 +489,47 @@ function section(title) {
     /if \(tool === "repo_map"\) return \{ \.\.\.base, limit: Number\(action\.limit\) \|\| 0 \};/.test(chatsExec),
   );
 
+  section("write_file: a blank write must not wipe an existing file");
+
+  // A truncated or malformed tool call arrives with no `content`, the executor
+  // coerces it to "", and the write used to succeed — replacing a file that had
+  // text with nothing and reporting `saved: true`. Both executors now refuse it
+  // before asking for approval, and the server refuses it as a last resort.
+  const fileManagerMod = require(fileManagerPath);
+  const blankRoot = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "chat-blank-write-"));
+  const blankFile = path.join(blankRoot, "keep.js");
+  fs.writeFileSync(blankFile, "const important = 42;\n");
+  const before = fs.readFileSync(blankFile, "utf8");
+  for (const [label, content] of [["empty", ""], ["whitespace-only", "  \n\t\n "]]) {
+    let refused = false;
+    try {
+      await fileManagerMod.writeWorkFile({ root: blankRoot, filePath: "keep.js", content, approvalGranted: true });
+    } catch (error) {
+      refused = error?.statusCode === 400;
+    }
+    check(`a write with ${label} content is refused when the file has text`, refused);
+    check(`the ${label} write left the file untouched`, fs.readFileSync(blankFile, "utf8") === before);
+  }
+  let replaced = false;
+  try {
+    await fileManagerMod.writeWorkFile({ root: blankRoot, filePath: "keep.js", content: "const replaced = 1;\n", approvalGranted: true });
+    replaced = fs.readFileSync(blankFile, "utf8") === "const replaced = 1;\n";
+  } catch { replaced = false; }
+  check("a real overwrite is still allowed", replaced);
+  let emptied = false;
+  try {
+    await fileManagerMod.writeWorkFile({ root: blankRoot, filePath: "empty.txt", content: "", approvalGranted: true });
+    emptied = true;
+  } catch { emptied = false; }
+  check("clearing a file that is already empty is still allowed", emptied);
+  fs.rmSync(blankRoot, { recursive: true, force: true });
+
+  check(
+    "both chat executors refuse a blank write before asking to approve it",
+    /function isBlankWrite/.test(fs.readFileSync(chatPath, "utf8"))
+      && (fs.readFileSync(chatPath, "utf8").match(/if \(isBlankWrite\(tool, action\)\) \{/g) || []).length === 2,
+  );
+
   section("search_code: hits are real file:line matches over all the code");
 
   // search_code advertises a regex content search, and the agent prompt tells

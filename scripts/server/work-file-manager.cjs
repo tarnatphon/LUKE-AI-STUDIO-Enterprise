@@ -94,6 +94,22 @@ async function writeWorkFile(options = {}) {
   const body = options.content;
   if (typeof body !== "string") throw createStatusError("Text content is required", 400);
   const dir = path.dirname(targetPath);
+  // Emptying a file that already has text is almost never what was meant: it
+  // is what a truncated or malformed tool call looks like once the schema
+  // default has turned a missing `content` into "". Silently replacing a file
+  // with nothing loses the user's work and reports success, so refuse it and
+  // say how to do it on purpose.
+  const contentEmpty = body.trim().length === 0;
+  if (contentEmpty && fs.existsSync(targetPath)) {
+    const existing = await fsp.readFile(targetPath, "utf8").catch(() => null);
+    if (existing !== null && existing.trim().length > 0) {
+      throw createStatusError(
+        "That file has content and this write would replace it with nothing. "
+        + "Send the complete new content to overwrite it, or use apply_patch with a \"delete\" edit to clear specific lines.",
+        400,
+      );
+    }
+  }
   if (fs.existsSync(targetPath)) {
     const realTarget = await safeRealTarget(realRoot, targetPath, filePath);
     const current = await fsp.stat(realTarget);
