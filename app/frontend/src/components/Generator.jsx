@@ -1,6 +1,7 @@
 import React, { memo, useMemo, useState, useRef, useCallback, useEffect } from "react";
 import { Sparkles, Download, Copy, RefreshCw, Check, Trash2, ImagePlus, ChevronRight } from "lucide-react";
 import ReferenceManager from "./ReferenceManager";
+import { generationHint } from "../lib/generation-hint.mjs";
 import {
   REFERENCE_STORAGE_KEY,
   blobToDataUrl,
@@ -59,63 +60,19 @@ const GalleryItem = memo(({ img, idx, isSelected, onClick }) => {
   );
 });
 
-/**
- * What to tell the user to try, given what actually failed.
- *
- * The panel used to print one hint for every error: "try lowering the
- * resolution". That is reasonable for an out-of-memory failure and actively
- * misleading for an HTTP 405, which means the request reached something that
- * does not accept that method on that path — no resolution will fix it.
- *
- * Returns null when there is nothing honest to suggest.
- */
-export function generationHint(message) {
-  const text = String(message || "");
-  const status = text.match(/HTTP (\d{3})/);
-  const code = status ? Number(status[1]) : null;
-
-  if (code === 405 || code === 501) {
-    return (
-      <>
-        This is not a size problem. <strong>{code}</strong> means the request reached a server, but not
-        one that serves image endpoints — the image backend is not running on the port the app is
-        using. Open Model Manager and start the image backend, then generate again.
-      </>
-    );
-  }
-  if (code === 502 || code === 503 || code === 504) {
-    return (
-      <>
-        The image backend is not answering. Start it from <strong>Model Manager</strong>, or check the
-        terminal for a backend error, then generate again.
-      </>
-    );
-  }
-  if (code === 404) {
-    return (
-      <>
-        The server has no image endpoint at that address. Restart the backend from{" "}
-        <strong>Model Manager</strong> so the app reloads it at the right port.
-      </>
-    );
-  }
-  if (/out of memory|OOM|allocation|CUDA error|failed to allocate/i.test(text)) {
-    return (
-      <>
-        The backend ran out of memory. Try a smaller size in <strong>Image Constraints</strong> (e.g.
-        512x512), a lighter model, or close other applications.
-      </>
-    );
-  }
-  if (/invalid|unsupported|not supported|must be/i.test(text)) {
-    return (
-      <>
-        The backend rejected one of the settings. Check <strong>Image Constraints</strong> and the
-        quality panel, and try a preset the loaded model supports.
-      </>
-    );
-  }
-  return null;
+/** Renders a `generationHint()` result, bolding the phrases it marked. */
+function GenerationHint({ hint }) {
+  if (!hint) return null;
+  const marks = (hint.emphasis || []).filter(Boolean);
+  if (marks.length === 0) return <>{hint.text}</>;
+  const pattern = new RegExp(`(${marks.map((m) => m.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})`, "g");
+  return (
+    <>
+      {hint.text.split(pattern).map((part, index) =>
+        marks.includes(part) ? <strong key={index}>{part}</strong> : <span key={index}>{part}</span>
+      )}
+    </>
+  );
 }
 
 function Generator({
@@ -1493,7 +1450,7 @@ function Generator({
                       resolution" even when the server answered 405 Method Not
                       Allowed — advice that cannot help, pointing at a setting
                       that is not the problem. The hint follows the error now. */}
-                  {generationHint(errorMsg)}
+                  <GenerationHint hint={generationHint(errorMsg)} />
                 </div>
               </div>
             ) : (
