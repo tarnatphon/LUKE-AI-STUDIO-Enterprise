@@ -447,6 +447,23 @@ function toolCallToAction(call) {
  * `tool(primary-arg)` — the path, command, pattern or id that identifies it.
  */
 /**
+ * What the user is taking on by approving this chat-folder action.
+ *
+ * A chat folder is not a Work project: its grant belongs to the conversation,
+ * and the Work run endpoints (begin/review/revert) refuse chat scope, so nothing
+ * here joins a shadow backup. Work Mode's "one click undoes the lot" therefore
+ * does not apply, and the confirmation used to say nothing about it. Say what is
+ * true: the change is real, and undoing it means editing the file again. A
+ * command that writes is the same story.
+ */
+function chatEditRiskLine(tool) {
+  if (["write_file", "apply_patch", "create_file", "terminal"].includes(tool)) {
+    return "This cannot be undone from here: chat folders have no run backup, so reversing it means editing the file back (or a git revert).";
+  }
+  return "";
+}
+
+/**
  * A write whose content is missing, empty or only whitespace would replace the
  * file with nothing. That is what a truncated or malformed tool call looks
  * like, not an instruction to clear a file, and it loses the user's work while
@@ -2955,7 +2972,7 @@ function TextChat({
           preview = `${existing ? "edit" : "create"} ${filePath} (${content.length.toLocaleString()} characters)`;
         }
         const approved = window.confirm(
-          `Allow LUKE AI to ${tool === "run_check" ? "run this check" : "make this change"}?\n\nFolder: ${activeFolder.root}\n${preview ? `\n${preview}\n` : ""}\nNothing outside the approved folder can be touched.`
+          `Allow LUKE AI to ${tool === "run_check" ? "run this check" : "make this change"}?\n\nFolder: ${activeFolder.root}\n${preview ? `\n${preview}\n` : ""}\n${chatEditRiskLine(tool)}\nNothing outside the approved folder can be touched.`
         );
         if (!approved) {
           results.push({ index, tool, ok: false, path: filePath, error: "User denied this action." });
@@ -2999,7 +3016,7 @@ function TextChat({
         let data = await response.json();
         if (tool === "terminal" && response.status === 403 && data.requiresApproval) {
           const approved = window.confirm(
-            `Allow LUKE AI to run this command?\n\n${String(data.preview?.command || action.command || "")}\n\nFolder: ${activeFolder.root}\n\nNothing outside the approved folder can be touched.`
+            `Allow LUKE AI to run this command?\n\n${String(data.preview?.command || action.command || "")}\n\nFolder: ${activeFolder.root}\n\n${chatEditRiskLine(tool)}\nNothing outside the approved folder can be touched.`
           );
           if (!approved) {
             results.push({ index, tool, ok: false, command: action.command, error: "User denied this command." });

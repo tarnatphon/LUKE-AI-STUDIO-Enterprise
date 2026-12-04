@@ -489,6 +489,39 @@ function section(title) {
     /if \(tool === "repo_map"\) return \{ \.\.\.base, limit: Number\(action\.limit\) \|\| 0 \};/.test(chatsExec),
   );
 
+  section("the approval prompt says a chat edit cannot be undone from here");
+
+  // /api/work/run/{begin,review,revert} all call assertNotChatScope, so a chat
+  // folder's edits never join a shadow backup. Work Mode's "one click undoes the
+  // lot" is not true here, and the confirmation said nothing about it: the user
+  // was told what the call would do, not that there is no way back.
+  const riskSrc = fs.readFileSync(chatPath, "utf8");
+  check(
+    "the chat executors have a risk line for state-changing calls",
+    /function chatEditRiskLine\(tool\)/.test(riskSrc),
+  );
+  check(
+    "the risk line covers every tool that changes the folder",
+    /\["write_file", "apply_patch", "create_file", "terminal"\]\.includes\(tool\)/.test(riskSrc),
+  );
+  check(
+    "the risk line names the missing backup and how to reverse the change",
+    /cannot be undone from here/.test(riskSrc) && /no run backup/.test(riskSrc),
+  );
+  check(
+    "both confirmations include it",
+    (riskSrc.match(/\$\{chatEditRiskLine\(tool\)\}/g) || []).length === 2,
+  );
+
+  // And the reason it is true: chat scope is refused by the run endpoints.
+  const grantsMod = require(path.join(root, "scripts", "server", "work-folder-grants.cjs"));
+  let chatScopeRefused = null;
+  try { grantsMod.assertNotChatScope("chat:conversation-1"); } catch (error) { chatScopeRefused = error?.statusCode ?? null; }
+  check("a chat-scoped project is refused a Work run (403)", chatScopeRefused === 403, `status ${chatScopeRefused}`);
+  let projectAllowed = true;
+  try { grantsMod.assertNotChatScope("project-1"); } catch { projectAllowed = false; }
+  check("a Work project is not refused", projectAllowed);
+
   section("an outline says how far it got, and a map counts what it hid");
 
   // read_outline stops at 120 symbols. On a 32,000-line file that list ended at
