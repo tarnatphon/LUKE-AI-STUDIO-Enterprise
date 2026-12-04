@@ -228,7 +228,7 @@ function section(title) {
   );
   check(
     "outlineFile reports when the symbol/import lists are truncated",
-    /symbolsTruncated: symbols\.length > 120/.test(fs.readFileSync(repoIndexPath, "utf8"))
+    /symbolsTruncated: symbols\.length > OUTLINE_SYMBOL_LIMIT/.test(fs.readFileSync(repoIndexPath, "utf8"))
       && /importsTruncated: imports\.length > 40/.test(fs.readFileSync(repoIndexPath, "utf8")),
   );
   check(
@@ -487,6 +487,63 @@ function section(title) {
   check(
     "the executors still send a coerced numeric limit (the fixed input path)",
     /if \(tool === "repo_map"\) return \{ \.\.\.base, limit: Number\(action\.limit\) \|\| 0 \};/.test(chatsExec),
+  );
+
+  section("an outline says how far it got, and a map counts what it hid");
+
+  // read_outline stops at 120 symbols. On a 32,000-line file that list ended at
+  // line 2,763 — 9% of the file — while `symbolsTruncated: true` said only
+  // "truncated". A model reading a skeleton assumes the skeleton is the file.
+  const outlineSrc = fs.readFileSync(repoIndexPath, "utf8");
+  check(
+    "the outline reports how many symbols it showed and where it stopped",
+    /symbolsShown: shown\.length,/.test(outlineSrc)
+      && /symbolsLastLine: lastLine,/.test(outlineSrc)
+      && /symbolsNextLine: symbols\.length > OUTLINE_SYMBOL_LIMIT/.test(outlineSrc),
+  );
+  const bigOutline = await require(repoIndexPath).outlineFile(root, "scripts/server/serve.cjs");
+  check(
+    "a real outline of a big file carries its coverage",
+    typeof bigOutline.symbolsShown === "number"
+      && typeof bigOutline.symbolsTotal === "number"
+      && typeof bigOutline.symbolsLastLine === "number",
+    JSON.stringify({ shown: bigOutline.symbolsShown, total: bigOutline.symbolsTotal, last: bigOutline.symbolsLastLine }),
+  );
+  check(
+    "that outline genuinely stops well before the end of the file",
+    bigOutline.symbolsTruncated === true
+      && bigOutline.symbolsTotal > bigOutline.symbolsShown
+      && bigOutline.symbolsLastLine < bigOutline.lines,
+    `${bigOutline.symbolsShown}/${bigOutline.symbolsTotal} symbols, line ${bigOutline.symbolsLastLine} of ${bigOutline.lines}`,
+  );
+
+  // repo_map elides names past a per-directory cap and reported truncated:false.
+  const mapSrc = fs.readFileSync(repoIndexPath, "utf8");
+  check(
+    "the repo map counts the files its per-directory cap hides",
+    /let filesHiddenByDirectoryCap = 0;/.test(mapSrc)
+      && /filesHiddenByDirectoryCap \+= hidden;/.test(mapSrc)
+      && /truncated: index\.truncated \|\| shortened \|\| filesHiddenByDirectoryCap > 0,/.test(mapSrc),
+  );
+  const bigMap = await require(repoIndexPath).repoMap(root, { limit: 1_000_000 });
+  check(
+    "a map that hid files is not reported as complete",
+    bigMap.filesHiddenByDirectoryCap > 0 ? bigMap.truncated === true : true,
+    `hidden ${bigMap.filesHiddenByDirectoryCap}, truncated ${bigMap.truncated}`,
+  );
+
+  const coverageRender = fs.readFileSync(chatPath, "utf8");
+  check(
+    "the outline renderer says which line the list stops at",
+    /this list stops at line \$\{value\.symbolsLastLine\}/.test(coverageRender),
+  );
+  check(
+    "the outline renderer points at the next symbol and warns against assuming",
+    /The next symbol is at line/.test(coverageRender) && /Do not assume the file ends there/.test(coverageRender),
+  );
+  check(
+    "the repo map renderer names how many files the directory cap hid",
+    /filesHiddenByDirectoryCap/.test(coverageRender) && /hidden by the per-directory cap/.test(coverageRender),
   );
 
   section("a symbol search says when it could not see a whole file");

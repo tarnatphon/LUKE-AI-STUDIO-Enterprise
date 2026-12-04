@@ -22,6 +22,10 @@ const MAX_FILES = 30000;
 const MAX_WALK_MS = 20000;
 const MAX_INDEX_FILE_BYTES = 512 * 1024;
 const MAX_OUTLINE_FILE_BYTES = 2 * 1024 * 1024;
+// Names shown per directory in the repo map before it elides the rest.
+const MAP_FILES_PER_DIRECTORY = 40;
+// Symbols listed by read_outline before it stops.
+const OUTLINE_SYMBOL_LIMIT = 120;
 const MAX_SEARCH_RESULTS = 40;
 const MAX_SNIPPET_CHARS = 240;
 const MAX_MAP_CHARS = 9000;
@@ -381,10 +385,19 @@ function repoMap(rootValue, { limit = MAX_MAP_CHARS } = {}) {
       directories.set(directory, entry);
     }
     const lines = [];
+    // Each directory shows at most MAP_FILES_PER_DIRECTORY names. That elision
+    // is real information loss, so count it: `truncated` used to mean only "the
+    // index stopped early" or "the text was cut", and a map that hid 285 files
+    // behind a per-directory cap still reported truncated: false.
+    let filesHiddenByDirectoryCap = 0;
     for (const [directory, entry] of [...directories.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
       lines.push(`${directory || "."}/  (${entry.files.length} file${entry.files.length === 1 ? "" : "s"})`);
-      for (const name of entry.files.sort().slice(0, 40)) lines.push(`  ${name}`);
-      if (entry.files.length > 40) lines.push(`  … ${entry.files.length - 40} more`);
+      for (const name of entry.files.sort().slice(0, MAP_FILES_PER_DIRECTORY)) lines.push(`  ${name}`);
+      if (entry.files.length > MAP_FILES_PER_DIRECTORY) {
+        const hidden = entry.files.length - MAP_FILES_PER_DIRECTORY;
+        filesHiddenByDirectoryCap += hidden;
+        lines.push(`  … ${hidden} more`);
+      }
     }
     const entryPoints = ["package.json", "pyproject.toml", "Cargo.toml", "go.mod", "pom.xml", "README.md", "AGENTS.md", "LUKE.md", "Makefile"]
       .filter((name) => index.files.some((file) => file.path === name));
@@ -398,7 +411,8 @@ function repoMap(rootValue, { limit = MAX_MAP_CHARS } = {}) {
       root: index.root,
       summary: index.summary,
       entryPoints,
-      truncated: index.truncated || shortened,
+      truncated: index.truncated || shortened || filesHiddenByDirectoryCap > 0,
+      filesHiddenByDirectoryCap,
       map: text,
     };
   });
@@ -503,14 +517,25 @@ async function outlineFile(rootValue, filePath) {
   const language = languageOf(targetPath);
   const symbols = extractSymbols(content, language);
   const imports = extractImports(content, language);
+  const shown = symbols.slice(0, OUTLINE_SYMBOL_LIMIT);
+  // A truncated list stops partway through the file, and "truncated" alone does
+  // not say how far it got: on a 32,000-line file the first 120 symbols ended at
+  // line 2,763, so the outline covered 9% while reading like a complete
+  // skeleton. Say where it stops, and give the next symbol's line so the model
+  // can carry on instead of assuming nothing else exists.
+  const lastLine = shown.length ? shown[shown.length - 1].line : 0;
   return {
     path: filePath,
     language,
     lines: content.split("\n").length,
     bytes: stat.size,
     imports: imports.slice(0, 40),
-    symbols: symbols.slice(0, 120),
-    symbolsTruncated: symbols.length > 120,
+    symbols: shown,
+    symbolsTruncated: symbols.length > OUTLINE_SYMBOL_LIMIT,
+    symbolsShown: shown.length,
+    symbolsTotal: symbols.length,
+    symbolsLastLine: lastLine,
+    symbolsNextLine: symbols.length > OUTLINE_SYMBOL_LIMIT ? symbols[OUTLINE_SYMBOL_LIMIT].line : null,
     importsTruncated: imports.length > 40,
   };
 }

@@ -589,7 +589,10 @@ ${value.content}${note}`;
       }
       lines.push(value.map);
       if (value.truncated) {
-        lines.push("[repo map truncated; raise the limit or use list_directory for more]");
+        const hidden = typeof value.filesHiddenByDirectoryCap === "number" && value.filesHiddenByDirectoryCap > 0
+          ? ` ${value.filesHiddenByDirectoryCap} file(s) are hidden by the per-directory cap — read their filenames with list_directory on that folder.`
+          : "";
+        lines.push(`[repo map truncated; raise the limit or use list_directory for more.${hidden}]`);
       }
       return lines.join("\n");
     }
@@ -645,7 +648,21 @@ ${value.content}${note}`;
         lines.push("imports:");
         for (const imp of value.imports) lines.push(`  ${typeof imp === "string" ? imp : renderValue(imp)}`);
       }
-      if (value.symbolsTruncated) lines.push("[symbol list truncated; use find_symbol for symbols not shown]");
+      if (value.symbolsTruncated) {
+        // "truncated" alone reads like a footnote. On a big file the shown
+        // symbols can stop at 9% of the length, so say how far the list reaches
+        // and where to pick up — otherwise the model assumes the rest is empty.
+        const reached = value.symbolsLastLine
+          ? `this list stops at line ${value.symbolsLastLine} of ${value.lines ?? "?"}`
+          : "this list stops early";
+        const resume = value.symbolsNextLine
+          ? ` The next symbol is at line ${value.symbolsNextLine}.`
+          : "";
+        const counts = value.symbolsTotal
+          ? `${value.symbolsShown ?? "?"} of ${value.symbolsTotal} symbol(s)`
+          : "not every symbol";
+        lines.push(`[${counts} shown — ${reached}.${resume} Do not assume the file ends there: use find_symbol for a name, or read_file for the lines you need.]`);
+      }
       if (value.importsTruncated) lines.push("[import list truncated]");
       if (lines.length) return lines.join("\n");
     }
