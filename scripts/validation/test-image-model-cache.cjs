@@ -193,7 +193,16 @@ async function main() {
     const modelFlags = backendBody.match(/"--model",\s*([A-Za-z0-9_.]+)/g) || [];
     check("both image backends are given the resolved path", modelFlags.length === 2 && modelFlags.every((flag) => flag.includes("imageLoadPath")), modelFlags.join(" | "));
     check("a worker is never handed the raw setting again", !/"--model",\s*currentSettings\.model/.test(backendBody));
-    check("the memory budget still measures the model the user manages", /targetPaths:\s*\[imageModelPath\]/.test(backendBody));
+    // The point is that the budget is measured on the file the user manages, not on
+    // the cache copy whose folder name is a hash. A multi-file set adds its VAE and
+    // text encoder to that same list, so the list now starts with imageModelPath
+    // rather than being exactly it — same intent, asserted on the intent.
+    check(
+      "the memory budget still measures the model the user manages",
+      /targetPaths:\s*budgetPaths/.test(backendBody) &&
+        /const budgetPaths = \[imageModelPath\]/.test(backendBody) &&
+        !/targetPaths:\s*\[imageCachePlan\.cachedPath\]/.test(backendBody)
+    );
     check("the Core ML worker is told which model the user picked", /"--model-version",\s*String\(currentSettings\.model/.test(backendBody));
     check("the text loader searches both folders too", /modelCache\.cachedCopyFor\(modelPath\)/.test(serverSource));
 

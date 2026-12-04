@@ -162,18 +162,26 @@ function main() {
       assert.ok(fn.includes(keyword), `${keyword} must be recognised as multi-file`);
     }
   });
-  check("the refusal says what is wrong and what to use instead", () => {
+  check("the refusal says what is wrong and what to do about it", () => {
     const at = server.indexOf("function getModelLoadIssue");
-    const fn = server.slice(at, at + 4200);
+    const fn = server.slice(at, at + 4600);
     const message = fn.slice(fn.indexOf("diffusion half"));
     assert.match(message, /--diffusion-model/, "it must name the flag the engine needs");
-    assert.match(message, /SDXL or SD 1\.5/, "and point at what does work today");
+    // It used to end at "use SDXL or SD 1.5 instead". Now a set that is complete
+    // loads, and one that is not says which companion file to add, so the message
+    // has to name the missing piece rather than the fallback.
+    assert.match(message, /companion|Put a VAE|missing/i, "and say what is missing");
   });
-  check("the app is honest that it starts the backend with --model only", () => {
+  check("a multi-file set launches from --diffusion-model", () => {
+    // The opposite of what this asserted in the previous change: the loader had no
+    // set support, so the honest thing was to prove it never claimed any. It has
+    // set support now, and the single-file path must still be the default.
     const at = server.indexOf("let args = [];");
-    const launch = server.slice(at, at + 1500);
-    assert.match(launch, /"--model",\s+imageLoadPath/, "the launcher passes --model");
-    assert.doesNotMatch(launch, /--diffusion-model/, "and does not pass --diffusion-model");
+    const launch = server.slice(at, at + 3200);
+    assert.match(launch, /"--model",\s+imageLoadPath/, "a single checkpoint still uses --model");
+    assert.match(launch, /"--diffusion-model"/, "a complete set uses --diffusion-model");
+    assert.match(launch, /"--vae"/, "and names its VAE");
+    assert.match(launch, /"--llm"/, "and names its text encoder");
   });
 
   console.log(`\n${failed === 0 ? "PASS" : "FAIL"}: ${passed} modern image family checks${failed ? `, ${failed} failed` : ""}`);
