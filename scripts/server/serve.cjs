@@ -6350,6 +6350,67 @@ function forwardToImageBackend(req, res) {
   req.pipe(proxyReq);
 }
 
+// ── The AI Library feed ──────────────────────────────────────────────────────
+//
+// The library used to be a hand-written array per category, which is stale the
+// day it is written. These endpoints let the running app ask Hugging Face what
+// exists now. The mapping rules — which files this app can actually load — live in
+// app/frontend/src/lib/model-library-feed.mjs, so the UI and this cache agree.
+//
+// Network access happens here rather than in the browser for two reasons: the app
+// already has a Hugging Face code path with token support and error messages, and
+// a browser fetch would be blocked by CORS for most repos.
+const LIBRARY_FEED_TTL_MS = 6 * 60 * 60 * 1000;
+const libraryFeedCache = new Map();
+
+function libraryFeedCategoryConfig(category) {
+  const configs = {
+    // No `&filter=diffusers`: that selects multi-file pipeline repos, which is
+    // precisely the layout this app cannot load. Single-file checkpoints are what
+    // the mapping in model-library-feed.mjs keeps.
+    image: { pipelineTag: "text-to-image", search: "text-to-image", extra: "" },
+    text: { pipelineTag: "text-generation", search: "gguf", extra: "" },
+    speech: { pipelineTag: "automatic-speech-recognition", search: "whisper ggml", extra: "" },
+    tts: { pipelineTag: "text-to-speech", search: "kokoro onnx", extra: "" },
+  };
+  return configs[String(category || "").toLowerCase()] || null;
+}
+
+async function fetchLibraryFeed(category) {
+  const config = libraryFeedCategoryConfig(category);
+  if (!config) return [];
+  const cached = libraryFeedCache.get(category);
+  if (cached && Date.now() - cached.at < LIBRARY_FEED_TTL_MS) return cached.records;
+
+  // Most-downloaded first: a model nobody uses is not a recommendation. `limit` is
+  // generous because entries that cannot be loaded are filtered out downstream.
+  const listUrl =
+    `https://huggingface.co/api/models?pipeline_tag=${encodeURIComponent(config.pipelineTag)}` +
+    `&search=${encodeURIComponent(config.search)}&sort=downloads&direction=-1&limit=40${config.extra}`;
+  const list = await requestHttpsJson(listUrl, 20000);
+  const repos = Array.isArray(list) ? list : [];
+
+  // The list endpoint does not say which files a repo contains; the tree call does.
+  // Fetched for a handful of repos only, so opening the library is not 40 requests.
+  const records = [];
+  for (const repo of repos.slice(0, 18)) {
+    try {
+      const tree = await requestHttpsJson(
+        `https://huggingface.co/api/models/${repo.id}/tree/main?recursive=true`,
+        15000
+      );
+      if (Array.isArray(tree)) {
+        records.push({ ...repo, files: tree.map((node) => ({ path: node.path, size: node.size })) });
+      }
+    } catch (_) {
+      // One unreadable repo must not empty the whole category.
+    }
+  }
+
+  libraryFeedCache.set(category, { at: Date.now(), records });
+  return records;
+}
+
 function requestHttpsJson(url, timeoutMs = 30000) {
   return new Promise((resolve, reject) => {
     const req = https.get(url, {
@@ -24369,6 +24430,46 @@ const handleRequest = async (req, res) => {
   // GET /api/storage/locations — where each heavy folder actually lives.
   // Read-only: the choice is applied by the launcher on the next restart, so a
   // request here can never move data while the server is using it.
+  // GET /api/model-library/feed?category=image|text|speech|tts
+  //
+  // The live half of the AI Library. Returns raw Hugging Face records; the client
+  // maps them with the same rules the bundled library uses, so a category whose
+  // records are all unloadable simply yields no live group and the bundled list
+  // stays on screen. `ok: false` with a reason is a normal answer here — an offline
+  // machine is not a broken one.
+  if (req.url.startsWith("/api/model-library/feed") && req.method === "GET") {
+    const parsed = new URL(req.url, `http://${req.headers.host || "localhost"}`);
+    const category = String(parsed.searchParams.get("category") || "image").toLowerCase();
+    if (!libraryFeedCategoryConfig(category)) {
+      return json(res, 400, {
+        ok: false,
+        error: `Unknown model category "${category}". Expected image, text, speech or tts.`,
+      });
+    }
+    try {
+      const records = await fetchLibraryFeed(category);
+      return json(res, 200, {
+        ok: true,
+        category,
+        source: "huggingface",
+        count: records.length,
+        // Six hours: the library does not need to be newer than the day, and this
+        // is what keeps opening the tab off the network.
+        cachedForMs: LIBRARY_FEED_TTL_MS,
+        models: records,
+      });
+    } catch (error) {
+      return json(res, 200, {
+        ok: false,
+        category,
+        models: [],
+        error:
+          `Could not reach Hugging Face: ${error?.message || String(error)}. ` +
+          "The bundled model list is still available.",
+      });
+    }
+  }
+
   if (req.url === "/api/storage/locations" && req.method === "GET") {
     try {
       return json(res, 200, {

@@ -1,4 +1,5 @@
 import { TEXT_MODEL_LIBRARY } from "../lib/text-model-library.mjs";
+import { buildLibraryFromFeed } from "../lib/model-library-feed.mjs";
 import { getSliderStyle } from "../lib/slider-style.mjs";
 import { safeExternalUrl } from "../lib/safe-link.mjs";
 import React, { memo, useState, useEffect, useCallback } from "react";
@@ -32,6 +33,7 @@ import {
   getModelCacheStatus,
   primeModelCache,
   searchHuggingFaceModels,
+  getModelLibraryFeed,
   listSpeechModels,
   startSpeech,
   stopSpeech,
@@ -418,6 +420,10 @@ function ModelManager({
   const [isSearchingModels, setIsSearchingModels] = useState(false);
   const [modelSearchError, setModelSearchError] = useState("");
   const [hasHuggingFaceResults, setHasHuggingFaceResults] = useState(false);
+  // The live AI Library. Kept apart from the Hugging Face search above, which is a
+  // user-driven query; this is the ambient "what exists now" refresh.
+  const [libraryFeed, setLibraryFeed] = useState({});
+  const [libraryFeedNote, setLibraryFeedNote] = useState("");
   const [modelSearchPage, setModelSearchPage] = useState(1);
   const [hasMoreModels, setHasMoreModels] = useState(false);
   const [isLoadingMoreModels, setIsLoadingMoreModels] = useState(false);
@@ -614,7 +620,13 @@ function ModelManager({
   
   let visibleModelLibrary = [];
   if (activeModelType === "image") {
-    visibleModelLibrary = [...MODEL_LIBRARY];
+    // Newest first, bundled after: the hand-written entries are what the app is
+    // known to run, so they stay reachable, but they are no longer what the tab
+    // leads with. The live group only contains checkpoints this app can start.
+    visibleModelLibrary = [
+      ...(libraryFeed.image || []),
+      ...MODEL_LIBRARY,
+    ];
     if (openvinoSupported) {
       visibleModelLibrary = [...visibleModelLibrary, ...OPENVINO_MODEL_LIBRARY];
     }
@@ -622,6 +634,11 @@ function ModelManager({
       visibleModelLibrary = [...visibleModelLibrary, ...COREML_MODEL_LIBRARY];
     }
   } else if (activeModelType === "text") {
+    // Only for "open" library mode: the other modes are deliberately curated
+    // (cloud, vision, code, installed) and a live list would undo that.
+    if (textLibraryMode === "open" && (libraryFeed.text || []).length > 0) {
+      visibleModelLibrary = [...(libraryFeed.text || []), ...visibleModelLibrary];
+    }
     if (textLibraryMode === "video") {
       visibleModelLibrary = [];
     } else if (textLibraryMode === "cloud") {
@@ -653,6 +670,7 @@ function ModelManager({
       recommendedTiers: model.recommended ? ["Low", "Mid", "High"] : [],
     }));
     visibleModelLibrary = [
+      ...(libraryFeed.speech || []),
       {
         group: "Thai Speech Models / โมเดลถอดเสียงภาษาไทย",
         items: speechItems.filter((model) => model.language === "Thai" || model.languageCode === "th"),
@@ -663,8 +681,34 @@ function ModelManager({
       },
     ].filter((group) => group.items.length > 0);
   } else {
-    visibleModelLibrary = TTS_MODEL_LIBRARY;
+    visibleModelLibrary = [...(libraryFeed.tts || []), ...TTS_MODEL_LIBRARY];
   }
+
+  // Refresh the live library for whichever category is on screen.
+  //
+  // Not on every keystroke: the server caches for six hours, and the point is that
+  // the list is never years out of date, not that it is second-fresh. A failure is
+  // reported once, quietly, and the bundled list stays — being offline is not an
+  // error the user has to fix before generating an image.
+  useEffect(() => {
+    const category = activeModelType;
+    if (!["image", "text", "speech", "tts"].includes(category)) return;
+    let cancelled = false;
+    (async () => {
+      const result = await getModelLibraryFeed(category);
+      if (cancelled) return;
+      if (!result.ok || result.models.length === 0) {
+        setLibraryFeedNote(result.error || "");
+        return;
+      }
+      const groups = buildLibraryFromFeed(result.models, category);
+      setLibraryFeed((prev) => ({ ...prev, [category]: groups }));
+      setLibraryFeedNote("");
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeModelType]);
 
   useEffect(() => {
     if (activeModelType !== "text") return;
@@ -2727,6 +2771,13 @@ function ModelManager({
           {modelSearchError && (
             <div className="model-search-warning">
               {modelSearchError} Showing the built-in fallback catalog.
+            </div>
+          )}
+          {/* The live library could not refresh. Not an error to fix — the bundled
+              list is right there — so it is one quiet line, not a blocking alert. */}
+          {libraryFeedNote && (
+            <div className="model-search-warning">
+              Live model list unavailable ({libraryFeedNote}) — showing the bundled catalog.
             </div>
           )}
         </div>

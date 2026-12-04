@@ -761,6 +761,31 @@ export async function deleteLlmConversation(id) {
   return await readJsonResponse(res, "The local server returned an invalid chat delete response.");
 }
 
+/**
+ * The live half of the AI Library: what exists on Hugging Face right now.
+ *
+ * Returns `{ ok, models, error }` and never throws — an offline machine should
+ * leave the bundled list on screen, not raise an error at the user. The server
+ * caches the answer for hours, so calling this on tab open is cheap.
+ */
+export async function getModelLibraryFeed(category = "image") {
+  try {
+    const res = await fetch(`/api/model-library/feed?category=${encodeURIComponent(category)}`);
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      return { ok: false, models: [], error: body?.error || `HTTP ${res.status}` };
+    }
+    const data = await res.json();
+    return {
+      ok: data?.ok === true,
+      models: Array.isArray(data?.models) ? data.models : [],
+      error: data?.ok === true ? "" : String(data?.error || "The live model list is unavailable."),
+    };
+  } catch (error) {
+    return { ok: false, models: [], error: error?.message || "Could not reach the local server." };
+  }
+}
+
 export async function searchHuggingFaceModels(query = "", filters = [], page = 1) {
   const params = new URLSearchParams();
   if (query.trim()) params.set("query", query.trim());
