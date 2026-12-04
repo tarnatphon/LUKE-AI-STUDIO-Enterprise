@@ -84,10 +84,21 @@ async function main() {
   rt._aiCheck = async () => ({ score: 95, issues: [] });
 
   // One date per entry: the calendar refuses two posts in the same slot.
+  //
+  // The dates must not collide with the seeded calendar, which is generated
+  // relative to *today* (it lands within -1..+12 days). A hardcoded month was
+  // therefore a time bomb: it passed while "today" was far from that month and
+  // started failing with "ช่องเวลานี้มีคอนเทนต์อยู่แล้ว" once the clock moved into
+  // it — a red build with no code change. Start well past the seeded window
+  // instead, so the check stays true whenever it runs.
   let slot = 0;
+  const baseDate = new Date();
+  baseDate.setDate(baseDate.getDate() + 30);
   const mkEntry = (extra = {}) => {
     slot += 1;
-    const date = `2026-12-${String(slot).padStart(2, "0")}`;
+    const day = new Date(baseDate.getTime());
+    day.setDate(baseDate.getDate() + slot);
+    const date = day.toISOString().slice(0, 10);
     const e = rt.createCalendarEntry(clientId, { entry: { date, time: "18:30", platform: "facebook", sku, angle: "ประโยชน์การใช้งาน" } });
     if (extra.image) {
       const st = rt._read();
