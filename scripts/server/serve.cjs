@@ -1506,6 +1506,10 @@ if (!fs.existsSync(TTS_MODELS)) {
 }
 const TTS_OUTPUTS = path.join(ROOT, "app", "tts-outputs");
 const SA_PRODUCTS_DIR = path.join(ROOT, "app", "outputs", "sa-products");
+// Where `POST /api/references/upload` writes reference images, and what
+// `GET /api/reference-file` serves back. Named once so the writer and the
+// reader cannot drift apart.
+const REFERENCE_OUTPUTS = path.join(ROOT, "app", "outputs", "references");
 if (!fs.existsSync(SA_PRODUCTS_DIR)) {
   fs.mkdirSync(SA_PRODUCTS_DIR, { recursive: true });
 }
@@ -29754,12 +29758,7 @@ async function routeWorkTurnToCloud(req, res, body, policy = {}) {
           .slice(0, 24);
 
       const outputDir =
-        path.join(
-          ROOT,
-          "app",
-          "outputs",
-          "references"
-        );
+        REFERENCE_OUTPUTS;
 
       fs.mkdirSync(
         outputDir,
@@ -31655,6 +31654,38 @@ if (req.url === "/api/image-to-video/generate" && req.method === "POST") {
     fs.readFile(filePath, (err, data) => {
       if (err) return json(res, 500, { error: err.message });
       res.writeHead(200, { "Content-Type": MIME[ext] || "application/octet-stream" });
+      res.end(data);
+    });
+    return;
+  }
+
+  // GET /api/reference-file?filename=... — the bytes of an uploaded reference
+  // image.
+  //
+  // The Generator stores references on disk and keeps only a name in
+  // localStorage: full-resolution photos as base64 overflow the ~5 MB quota,
+  // and the write failed silently, losing the whole panel on the next reload.
+  //
+  // `/api/output-file` cannot serve these files — it takes path.basename() of
+  // the query, so anything inside the `references/` subfolder never survives —
+  // hence a route of its own. Uploads are content-addressed
+  // (`ref-<sha256>.<ext>`), so a given name is always the same bytes and the
+  // response can be cached indefinitely.
+  if (req.url.startsWith("/api/reference-file") && req.method === "GET") {
+    const parsed = new URL(req.url, `http://${req.headers.host || "localhost"}`);
+    const requested = String(parsed.searchParams.get("filename") || "");
+    const filename = path.basename(requested);
+    const filePath = path.join(REFERENCE_OUTPUTS, filename);
+    if (!filename || !pathInside(filePath, REFERENCE_OUTPUTS) || !fs.existsSync(filePath)) {
+      return json(res, 404, { ok: false, error: "Reference file not found" });
+    }
+    const ext = path.extname(filePath).toLowerCase();
+    fs.readFile(filePath, (err, data) => {
+      if (err) return json(res, 500, { ok: false, error: err.message });
+      res.writeHead(200, {
+        "Content-Type": MIME[ext] || "application/octet-stream",
+        "Cache-Control": "public, max-age=31536000, immutable",
+      });
       res.end(data);
     });
     return;
