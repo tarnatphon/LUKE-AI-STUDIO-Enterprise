@@ -8823,26 +8823,34 @@ function getModelLoadIssue(modelPath) {
     return `${filename} is too small to be a complete image model (${formatBytes(size)}). Delete it and download/import it again.`;
   }
 
-  if (ext === ".gguf") {
+  // Architectures whose weights are only the diffusion half. They load with
+  // --diffusion-model plus a VAE and a text encoder, never with --model, and this
+  // app starts the backend with --model only — so a file like this is accepted by
+  // the picker and then fails deep inside the engine with something nobody can act
+  // on. The check used to be limited to .gguf, which let exactly the tempting
+  // case through: Z-Image ships .safetensors, and the format the app advertises.
+  const isDiffusionOnlyArchitecture =
+    lower.includes("z_image") ||
+    lower.includes("z-image") ||
+    lower.includes("zimage") ||
+    lower.includes("qwen") ||
+    lower.includes("hidream") ||
+    lower.includes("hunyuan") ||
+    lower.includes("wan") ||
+    lower.includes("flux");
+
+  if (ext === ".gguf" || isDiffusionOnlyArchitecture) {
     const knownDiffusionOnlyGguf =
       lower === "stable-diffusion-xl-base-1.0-q4_0.gguf" ||
       lower.includes("stable-diffusion-xl-base-1.0");
     const requiresSeparateComponents =
-      knownDiffusionOnlyGguf ||
-      lower.includes("z_image") ||
-      lower.includes("z-image") ||
-      lower.includes("zimage") ||
-      lower.includes("qwen") ||
-      lower.includes("hidream") ||
-      lower.includes("hunyuan") ||
-      lower.includes("wan") ||
-      lower.includes("flux");
+      knownDiffusionOnlyGguf || isDiffusionOnlyArchitecture;
 
     if (requiresSeparateComponents) {
       if (knownDiffusionOnlyGguf) {
         return `${filename} is not supported as a one-click model in this app. This SDXL GGUF is a diffusion-only component and needs matching VAE/text encoder files instead of being loaded with --model. Use one of the recommended Safetensors SDXL/SD 1.5 checkpoints, or import a complete single-file GGUF checkpoint.`;
       }
-      return `${filename} looks like a multi-file diffusion GGUF. This app currently loads single-file SD 1.5/SDXL checkpoints directly. Models like Z-Image, Qwen, Flux, HiDream, Hunyuan, and Wan usually need extra files such as VAE/text encoders and must be launched with --diffusion-model instead of --model.`;
+      return `${filename} is the diffusion half of a multi-file model (Z-Image, Qwen, Flux, HiDream, Hunyuan or Wan), not a complete one. These load with --diffusion-model plus a separate VAE and text encoder; this app starts the backend with --model, which takes a single self-contained checkpoint. Use the SDXL or SD 1.5 checkpoints in the Model Manager library for now.`;
     }
   }
 

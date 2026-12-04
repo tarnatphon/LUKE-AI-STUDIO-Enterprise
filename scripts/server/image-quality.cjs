@@ -53,6 +53,15 @@
 // must win over "sd". Detection is by filename because that is all the app has
 // without reading the checkpoint header, and it is what the user named it.
 const FAMILY_RULES = [
+  // Z-Image and Qwen-Image must be matched *before* the generic
+  // `lightning|turbo` rule below, or `z_image_turbo` is read as an SDXL
+  // Lightning build and handed 6 steps at CFG 2 — settings for a different
+  // architecture. `z_image_bf16` (the undistilled base) matched nothing at all and
+  // fell through to the SD 1.5 profile: 25 steps at CFG 6.5, which is about the
+  // worst thing to do to a CFG-distilled model.
+  { family: "z-image-turbo", re: /z[-_. ]?image[^/\\]*(turbo)/i },
+  { family: "z-image", re: /z[-_. ]?image/i },
+  { family: "qwen-image", re: /qwen[-_. ]?image/i },
   { family: "flux", re: /(flux|schnell|flux1|flux\.1|flux-2|flux2)/i },
   { family: "sd3", re: /(sd[-_. ]?3|sd3\.5|sd_3|stable[-_. ]?diffusion[-_. ]?3)/i },
   // "DreamShaperXL_Lightning" and "sdxl_lightning_4step" are both XL distillations:
@@ -110,6 +119,44 @@ const FAMILY_DEFAULTS = {
     clipSkip: 2,
     baseSide: 512,
     negativeStyle: "sd15",
+  },
+  // Z-Image (Alibaba Tongyi-MAI, Apache 2.0). Turbo is distilled to 8-9 steps at
+  // CFG 1.0; at CFG above 1 the guidance pass doubles the work per step and
+  // *degrades* the image, and negative prompts stop working entirely — that is the
+  // trade distillation makes, and the /sdapi body has no way to say "ignore this
+  // negative". The base model is undistilled and wants a normal 30 steps at CFG 5.
+  "z-image-turbo": {
+    label: "Z-Image Turbo",
+    steps: 8,
+    cfgScale: 1,
+    sampler: "euler",
+    scheduler: "simple",
+    clipSkip: -1,
+    baseSide: 1024,
+    negativeStyle: "none",
+    distilled: true,
+  },
+  "z-image": {
+    label: "Z-Image",
+    steps: 30,
+    cfgScale: 5,
+    sampler: "euler",
+    scheduler: "simple",
+    clipSkip: -1,
+    baseSide: 1024,
+    negativeStyle: "sdxl",
+  },
+  // Qwen-Image (Apache 2.0 at 20B, 7B at 2.1). CFG 2.5 is the card's figure; it is
+  // not a distilled model, so a real guidance pass is part of the recipe.
+  "qwen-image": {
+    label: "Qwen-Image",
+    steps: 25,
+    cfgScale: 2.5,
+    sampler: "euler",
+    scheduler: "simple",
+    clipSkip: -1,
+    baseSide: 1024,
+    negativeStyle: "sdxl",
   },
   sdxl: {
     label: "SDXL",
