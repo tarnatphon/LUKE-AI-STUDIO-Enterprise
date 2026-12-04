@@ -567,7 +567,12 @@ ${value.content}${note}`;
       const truncatedNote = !Array.isArray(value) && value.filesTruncated
         ? "the folder was only partially indexed, so a file that was not indexed cannot be ruled out — name the file and read it directly"
         : "";
-      const notes = [countNote, scopeNote, limitNote, truncatedNote].filter(Boolean).join("; ");
+      // A file over the size cap is skipped even when the walk finished, so an
+      // empty result is not proof the pattern is absent.
+      const oversizedNote = !Array.isArray(value) && typeof value.filesSkippedTooLarge === "number" && value.filesSkippedTooLarge > 0
+        ? `${value.filesSkippedTooLarge} file(s) were too large to index and were not searched — read them directly if the match may be there`
+        : "";
+      const notes = [countNote, scopeNote, limitNote, truncatedNote, oversizedNote].filter(Boolean).join("; ");
       return `${body}${body && notes ? "\n" : ""}${notes ? `[${notes}]` : ""}`.trim();
     }
     if (tool === "repo_map" && typeof value === "object" && typeof value.map === "string") {
@@ -609,6 +614,21 @@ ${value.content}${note}`;
       }
       if (value.definitionsTruncated) lines.push("[definition list truncated; narrow the name or use search_code]");
       if (value.usagesTruncated) lines.push("[usage list truncated; narrow the name or use search_code]");
+      // "not defined anywhere" and "defined in a file too big to index" are
+      // different answers. Never let the first be said when the second is true.
+      const oversized = typeof value.filesSkippedTooLarge === "number" ? value.filesSkippedTooLarge : 0;
+      const partialIndex = value.indexTruncated === true;
+      if ((!hasDefinitions && !hasUsages) && (oversized > 0 || partialIndex)) {
+        lines.push(`[but this is not a complete answer: ${[
+          oversized > 0 ? `${oversized} file(s) were too large to index` : "",
+          partialIndex ? "the folder walk stopped early" : "",
+        ].filter(Boolean).join(" and ")}, so the symbol may exist there. Use read_file on the file you suspect, or search_code.]`);
+      } else if (oversized > 0 || partialIndex) {
+        lines.push(`[${[
+          oversized > 0 ? `${oversized} file(s) were too large to index` : "",
+          partialIndex ? "the folder walk stopped early" : "",
+        ].filter(Boolean).join(" and ")}, so more matches may exist]`);
+      }
       if (lines.length) return lines.join("\n");
     }
     if (tool === "read_outline" && typeof value === "object") {
@@ -3003,6 +3023,7 @@ function TextChat({
             limitReached: data.limitReached,
             filesIndexed: data.filesIndexed,
             filesTruncated: data.filesTruncated === true,
+            filesSkippedTooLarge: data.filesSkippedTooLarge ?? 0,
           }
           : (data.directory || data.file || data.results || data.result);
         results.push({ index, tool, ok: true, path: filePath, command: action.command, target: String(resultTarget || ""), result: resultValue });

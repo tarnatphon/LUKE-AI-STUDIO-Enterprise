@@ -318,8 +318,15 @@ async function buildRepoIndex(rootValue, { force = false } = {}) {
   const imports = new Map();
   const codeFiles = files.filter((file) => file.language && ["javascript", "typescript", "python", "go", "rust", "java", "csharp", "php", "ruby", "swift"].includes(file.language));
 
+  // A file over the cap is never read, so its symbols do not exist as far as
+  // find_symbol is concerned. Count them: "not defined anywhere" and "defined in
+  // a file too big to index" are different answers, and only one of them is true.
+  let oversizedCodeFiles = 0;
   for (const file of codeFiles) {
-    if (file.bytes > MAX_INDEX_FILE_BYTES) continue;
+    if (file.bytes > MAX_INDEX_FILE_BYTES) {
+      oversizedCodeFiles += 1;
+      continue;
+    }
     let content = null;
     try {
       content = await fsp.readFile(path.join(root, file.path), "utf8");
@@ -343,6 +350,7 @@ async function buildRepoIndex(rootValue, { force = false } = {}) {
     root,
     createdAt: Date.now(),
     filesIndexed: files.length,
+    oversizedCodeFiles,
     truncated,
     summary: summarise(files),
     files,
@@ -433,7 +441,17 @@ async function searchCode(rootValue, { pattern, limit = MAX_SEARCH_RESULTS, exte
       });
     }
   }
-  return { root, pattern, count: results.length, results, limitReached: results.length >= cappedLimit };
+  const filesSkippedTooLarge = index.files.filter((file) => file.bytes > MAX_INDEX_FILE_BYTES).length;
+  return {
+    root,
+    pattern,
+    count: results.length,
+    results,
+    limitReached: results.length >= cappedLimit,
+    filesIndexed: index.filesIndexed,
+    filesSkippedTooLarge,
+    indexTruncated: index.truncated === true,
+  };
 }
 
 /** Where a symbol is defined, and where it is used. */
@@ -466,6 +484,10 @@ async function findSymbol(rootValue, { name, limit = 20 } = {}) {
     usages: usages.slice(0, cappedLimit),
     definitionsTruncated: allDefinitions.length > cappedLimit,
     usagesTruncated: usageResults.results.length > cappedLimit,
+    // "no matches" is only true if the index actually covered the folder.
+    filesIndexed: index.filesIndexed,
+    filesSkippedTooLarge: index.oversizedCodeFiles,
+    indexTruncated: index.truncated === true,
   };
 }
 

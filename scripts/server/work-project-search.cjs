@@ -143,6 +143,7 @@ async function buildProjectIndex(rootValue) {
   const queue = [root];
   let filesIndexed = 0;
   let bytesIndexed = 0;
+  let oversizedFiles = 0;
   while (queue.length && filesIndexed < MAX_FILES && bytesIndexed < MAX_TOTAL_BYTES) {
     const directory = queue.shift();
     const entries = await fs.readdir(directory, { withFileTypes: true }).catch(() => []);
@@ -158,6 +159,9 @@ async function buildProjectIndex(rootValue) {
       if (!SEARCHABLE_EXTENSIONS.has(extension) && !SEARCHABLE_DOCUMENTS.has(extension) && !SEARCHABLE_NAMES.has(entry.name.toLowerCase())) continue;
       const stats = await fs.stat(target).catch(() => null);
       const fileByteLimit = SEARCHABLE_DOCUMENTS.has(extension) ? MAX_DOCUMENT_BYTES : MAX_FILE_BYTES;
+      // A file skipped for size is not indexed, so a search cannot find it.
+      // Count it: "no matches" and "too big to index" are different answers.
+      if (stats && stats.size > fileByteLimit) oversizedFiles += 1;
       if (!stats || stats.size > fileByteLimit || bytesIndexed + stats.size > MAX_TOTAL_BYTES) continue;
       const buffer = await fs.readFile(target).catch(() => null);
       if (!buffer) continue;
@@ -179,14 +183,14 @@ async function buildProjectIndex(rootValue) {
   // been indexed. Record the fact so the answer can say so instead of implying
   // the pattern is absent from the folder.
   const truncated = filesIndexed >= MAX_FILES || bytesIndexed >= MAX_TOTAL_BYTES;
-  const index = { root, chunks, filesIndexed, bytesIndexed, truncated, createdAt: Date.now() };
+  const index = { root, chunks, filesIndexed, bytesIndexed, truncated, oversizedFiles, createdAt: Date.now() };
   indexCache.set(root, index);
   return index;
 }
 
 async function searchProjectFiles({ root, query, limit = 8 }) {
   const terms = tokenize(query);
-  if (!terms.length) return { root, query: String(query || ""), results: [], matches: [], count: 0, limitReached: false, filesIndexed: 0, filesTruncated: false, chunksIndexed: 0 };
+  if (!terms.length) return { root, query: String(query || ""), results: [], matches: [], count: 0, limitReached: false, filesIndexed: 0, filesTruncated: false, filesSkippedTooLarge: 0, chunksIndexed: 0 };
   const index = await buildProjectIndex(root);
   const cappedLimit = Math.max(1, Math.min(12, Number(limit) || 8));
   const normalizedQuery = String(query || "").trim().toLocaleLowerCase();
@@ -254,6 +258,7 @@ async function searchProjectFiles({ root, query, limit = 8 }) {
     limitReached: matches.length >= MAX_MATCHES,
     filesIndexed: index.filesIndexed,
     filesTruncated: index.truncated === true,
+    filesSkippedTooLarge: index.oversizedFiles,
     chunksIndexed: index.chunks.length,
     indexedAt: new Date(index.createdAt).toISOString(),
   };

@@ -23372,6 +23372,7 @@ const handleRequest = async (req, res) => {
         root,
         filesIndexed: found.filesIndexed,
         filesTruncated: found.filesTruncated === true,
+        filesSkippedTooLarge: found.filesSkippedTooLarge ?? 0,
         count: found.count,
         limitReached: found.limitReached,
         // `matches` are the literal `file:line` hits; `results` are the ranked

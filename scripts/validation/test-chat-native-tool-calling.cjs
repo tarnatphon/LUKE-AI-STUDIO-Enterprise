@@ -489,6 +489,75 @@ function section(title) {
     /if \(tool === "repo_map"\) return \{ \.\.\.base, limit: Number\(action\.limit\) \|\| 0 \};/.test(chatsExec),
   );
 
+  section("a symbol search says when it could not see a whole file");
+
+  // The repo index skips any file over MAX_INDEX_FILE_BYTES when it gathers
+  // symbols, and said nothing about it. serve.cjs is 894 KB against a 512 KB
+  // cap in this very checkout, so `find_symbol` could report "no matches found"
+  // about a symbol that is defined there — a confident false negative.
+  const repoIndexSrc = fs.readFileSync(repoIndexPath, "utf8");
+  check(
+    "the index counts code files it skipped for size",
+    /let oversizedCodeFiles = 0;/.test(repoIndexSrc)
+      && /oversizedCodeFiles \+= 1;/.test(repoIndexSrc)
+      && /oversizedCodeFiles,/.test(repoIndexSrc),
+  );
+  check(
+    "findSymbol reports the coverage it had",
+    /filesIndexed: index\.filesIndexed,/.test(repoIndexSrc)
+      && /filesSkippedTooLarge: index\.oversizedCodeFiles,/.test(repoIndexSrc)
+      && /indexTruncated: index\.truncated === true,/.test(repoIndexSrc),
+  );
+  check(
+    "the content search reports the coverage it had too",
+    /filesSkippedTooLarge,\n    indexTruncated: index\.truncated === true,/.test(repoIndexSrc)
+      || /filesSkippedTooLarge: index/.test(repoIndexSrc),
+  );
+
+  const repoIndexForCoverage = require(repoIndexPath);
+  const realSymbol = await repoIndexForCoverage.findSymbol(root, { name: "grantChatFolder" });
+  check(
+    "a real symbol search carries filesIndexed and filesSkippedTooLarge",
+    typeof realSymbol.filesIndexed === "number"
+      && typeof realSymbol.filesSkippedTooLarge === "number"
+      && typeof realSymbol.indexTruncated === "boolean",
+    JSON.stringify({ filesIndexed: realSymbol.filesIndexed, skipped: realSymbol.filesSkippedTooLarge }),
+  );
+  // The service file is over the cap, so the count must not be zero here — if it
+  // ever is, this checkout is unlike the one the bug was found in and the
+  // assertion below would be meaningless.
+  const serveBytes = fs.statSync(servePath).size;
+  if (serveBytes > 512 * 1024) {
+    check(
+      "the oversized file in this checkout is counted, not silently skipped",
+      realSymbol.filesSkippedTooLarge > 0,
+      `serve.cjs is ${serveBytes} bytes; skipped ${realSymbol.filesSkippedTooLarge}`,
+    );
+  } else {
+    check("this checkout has no oversized source file (assertion skipped)", true);
+  }
+
+  // And the chat renderer must not let "no matches found" stand alone.
+  const covSrc = fs.readFileSync(chatPath, "utf8");
+  check(
+    "find_symbol refuses to say no-match when the index was incomplete",
+    /this is not a complete answer/.test(covSrc)
+      && /so the symbol may exist there/.test(covSrc),
+  );
+  check(
+    "find_symbol still flags an incomplete index when it did find something",
+    /so more matches may exist/.test(covSrc),
+  );
+  check(
+    "search_code warns when files were too large to index",
+    /too large to index and were not searched/.test(covSrc)
+      && /filesSkippedTooLarge/.test(covSrc),
+  );
+  check(
+    "the chat search endpoint forwards the too-large count",
+    /filesSkippedTooLarge: found\.filesSkippedTooLarge \?\? 0,/.test(fs.readFileSync(servePath, "utf8")),
+  );
+
   section("a long directory listing says how much of it was cut");
 
   // A folder with hundreds of entries renders past the per-result budget and is
