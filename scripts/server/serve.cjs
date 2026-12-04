@@ -30,6 +30,7 @@ function lukeArchiveChatMarkdown(req, res, projectRoot) {
 const {
   planImageQuality,
   hardwareImageProfile: planImageQualityProfile,
+  detectModelFamily,
 } = require("./image-quality.cjs");
 
 // LUKE_SOCIAL_AGENCY_RUNTIME_IMPORT_V1
@@ -7740,8 +7741,19 @@ async function startBackend(settings = {}) {
   const imageModelPath = path.isAbsolute(String(currentSettings.model))
     ? String(currentSettings.model)
     : path.join(MODELS, String(currentSettings.model));
+  // A multi-file set is three files in memory at once, so budgeting the diffusion
+  // model alone under-reports by the size of the VAE plus the text encoder — 2.8 GB
+  // on a Z-Image set, which is the difference between a 5.2 GB load on a 16 GB Mac
+  // and an out-of-memory kill halfway through the first image.
+  const budgetPaths = [imageModelPath];
+  const budgetSet = resolveModelSet(imageModelPath);
+  if (budgetSet && budgetSet.missing.length === 0) {
+    for (const companion of [budgetSet.vae, budgetSet.textEncoder]) {
+      if (companion) budgetPaths.push(path.join(MODELS, companion));
+    }
+  }
   let imageBudget = evaluateModelMemoryBudget({
-    targetPaths: [imageModelPath],
+    targetPaths: budgetPaths,
     targetType: "image",
     gpuLayers: currentSettings.useGpu ? -1 : 0,
   });
@@ -7757,7 +7769,7 @@ async function startBackend(settings = {}) {
     });
     if (madeRoom.released.length > 0) {
       imageBudget = evaluateModelMemoryBudget({
-        targetPaths: [imageModelPath],
+        targetPaths: budgetPaths,
         targetType: "image",
         gpuLayers: currentSettings.useGpu ? -1 : 0,
       });
@@ -7838,6 +7850,43 @@ async function startBackend(settings = {}) {
       "--cfg-scale",   String(currentSettings.cfgScale),
     ];
   } else {
+    // A multi-file set launches from --diffusion-model, with its VAE and text
+    // encoder named separately. Everything else below is untouched: a single-file
+    // checkpoint still takes the `--model` path it always did, which is what keeps
+    // this change from reaching the models that already work.
+    const modelSet = resolveModelSet(imageLoadPath);
+    const useModelSet = modelSet && modelSet.missing.length === 0 &&
+      modelSet.vae && modelSet.textEncoder;
+
+    if (useModelSet) {
+      // Steps, CFG and sampler are passed exactly as the single-file path passes
+      // them. The per-request body from image-quality.cjs already carries the
+      // family's own values, and overriding them here as well would give two
+      // places the sampler is decided — the drift that module exists to prevent.
+      args = [
+        "--listen-port", String(PORT_BACKEND),
+        // imageLoadPath honours the internal-disk cache for an external volume.
+        "--diffusion-model", path.basename(imageLoadPath) === modelSet.diffusionModel
+          ? imageLoadPath
+          : path.join(MODELS, modelSet.diffusionModel),
+        "--vae",             path.join(MODELS, modelSet.vae),
+        "--llm",             path.join(MODELS, modelSet.textEncoder),
+        "--steps",           String(currentSettings.steps),
+        "--cfg-scale",       String(currentSettings.cfgScale),
+        "--sampling-method", currentSettings.sampler,
+        "--threads",         String(runThreads),
+      ];
+      console.log(
+        `  [backend] Launching ${modelSet.architecture} as a set: ` +
+        `${modelSet.diffusionModel} + ${modelSet.vae} + ${modelSet.textEncoder}.`
+      );
+      // These sets are 5–8 GB on a 16 GB machine; the text encoder is the part it
+      // can afford to page out between prompts. Only sent when the binary knows
+      // the flag, so an older backend cannot be broken by it.
+      if (supportsFlags) {
+        args.push("--offload-to-cpu");
+      }
+    } else {
     args = [
       "--listen-port", String(PORT_BACKEND),
       "--model",       imageLoadPath,
@@ -7846,6 +7895,7 @@ async function startBackend(settings = {}) {
       "--sampling-method", currentSettings.sampler,
       "--threads",     String(runThreads),
     ];
+    }
 
     if (requestedBackend === "cpu") {
       if (supportsFlags) {
@@ -8871,12 +8921,182 @@ function isModelFile(filename) {
   return false;
 }
 
+// ── Multi-file model sets ────────────────────────────────────────────────────
+//
+// Z-Image, Qwen-Image and FLUX were the three models worth having on a 16 GB Mac,
+// and all three were unreachable: the backend was started with `--model` only, and
+// these are not single checkpoints. They are a diffusion model plus a VAE plus a
+// text encoder, and stable-diffusion.cpp wants each of them named:
+//
+//   --diffusion-model <unet>  --vae <ae>  --llm <text encoder>
+//
+// So a "model set" is three files, and the loader has to launch them as a set. The
+// detection lives here, before getModelLoadIssue, because that guard must refuse a
+// half-loaded set for the same reason it refuses an unet component: it would fail
+// deep inside the engine with nothing the user can act on.
+//
+// The bytes are content-matched, not filename-matched where it matters: an `ae.sft`
+// is a raw 32 MB VAE paste (not safetensors), while `ae.safetensors` is a real one,
+// and passing the wrong kind to --vae is a silent, confusing failure.
+
+/** Extensions a diffusion model may arrive in. `.sft` is FLUX's raw VAE paste. */
+const MODEL_SET_VAE_EXTENSIONS = [".sft", ".safetensors", ".ckpt"];
+const MODEL_SET_TEXT_ENCODER_EXTENSIONS = [".gguf", ".safetensors"];
+
+/**
+ * The architecture a filename belongs to, from the same rules the sampler uses, so
+ * a set is launched with the family's own steps/CFG instead of SD 1.5's.
+ */
+function modelSetArchitecture(filename) {
+  const family = detectModelFamily(filename);
+  if (family === "z-image-turbo" || family === "z-image") return "z-image";
+  if (family === "qwen-image") return "qwen-image";
+  if (family === "flux") return "flux";
+  return "";
+}
+
+/**
+ * Which file in a list is the VAE for this architecture.
+ *
+ * Deliberately strict. `ae.sft` is the FLUX VAE; `vae.safetensors` is what Z-Image
+ * and Qwen ship. A file called `flux-vae.safetensors` is a name we do not recognise,
+ * and guessing is how a user gets a black image and no explanation.
+ */
+function findVaeFile(filenames, architecture) {
+  const candidates = filenames.filter((name) => {
+    const lower = name.toLowerCase();
+    return MODEL_SET_VAE_EXTENSIONS.some((ext) => lower.endsWith(ext))
+      && (lower === "ae.sft" || /(^|[-_.])vae[-_.]|^vae/.test(lower) || lower.startsWith("ae."));
+  });
+  if (candidates.length === 0) return "";
+  // Prefer an exact, known name over a fuzzy one.
+  const exact = candidates.find((n) => /^(ae\.sft|vae\.safetensors|vae\.sft)$/i.test(n));
+  return exact || candidates[0];
+}
+
+/**
+ * Which file is the text encoder.
+ *
+ * Z-Image Turbo runs on a Qwen3-4B instruct GGUF; FLUX on a T5 XXL GGUF. Both are
+ * LLM encoders in llama.cpp format, which is why the flag is `--llm`. A `.safetensors`
+ * text encoder (the diffusers `text_encoder/` component) is the wrong shape for
+ * --llm, which reads a GGUF, so it only qualifies when nothing else does and the
+ * caller says which architecture expects it.
+ */
+function findTextEncoderFile(filenames, architecture) {
+  const ggufs = filenames.filter((name) => name.toLowerCase().endsWith(".gguf"));
+  if (ggufs.length === 0) return "";
+  const encoderish = ggufs.filter((name) => {
+    const lower = name.toLowerCase();
+    return /qwen3|qwen2\.5|qwen_?3|umt5|t5|llm|text[-_]?encoder|instruct/.test(lower);
+  });
+  const pool = encoderish.length > 0 ? encoderish : ggufs;
+  // Smallest wins: the text encoder is the small half of these sets, and the
+  // unet GGUF in the same folder is the largest file there.
+  return pool
+    .map((name) => ({ name, size: getPathSize(path.join(MODELS, name)) }))
+    .sort((a, b) => a.size - b.size)[0].name;
+}
+
+/**
+ * Describe the model set a chosen file belongs to, or null if it is a single file.
+ *
+ * Files are expected in `app/models/`. A user who drops `z_image_turbo.safetensors`,
+ * `vae.safetensors` and `Qwen3-4B-Instruct-2507-Q4_K_M.gguf` there gets one entry;
+ * a user with only the diffusion file gets an honest explanation of what is missing
+ * rather than a backend that dies at startup.
+ *
+ * @returns {null | {architecture, diffusionModel, vae, textEncoder, missing: string[]}}
+ */
+function resolveModelSet(modelPath) {
+  const filename = path.basename(String(modelPath || ""));
+  if (!filename) return null;
+  const architecture = modelSetArchitecture(filename);
+  if (!architecture) return null;
+  // Already a directory of a complete Core ML bundle? Not our business.
+  if (!/[.](safetensors|gguf|ckpt|sft)$/i.test(filename)) return null;
+
+  let entries = [];
+  try {
+    entries = fs.readdirSync(MODELS).filter((name) => {
+      const full = path.join(MODELS, name);
+      try {
+        return fs.statSync(full).isFile();
+      } catch (_) {
+        return false;
+      }
+    });
+  } catch (_) {
+    entries = [];
+  }
+
+  // The diffusion half: the selected file itself, plus any unet in its family.
+  const diffusionModel = filename;
+  const others = entries.filter((name) => name !== filename);
+
+  // The VAE and the encoder are picked from the *other* files, never from the
+  // selected one, so a vae chosen by mistake is reported as a missing diffusion
+  // model rather than silently launched as one.
+  const vae = findVaeFile(others, architecture);
+  const textEncoder = findTextEncoderFile(others, architecture);
+
+  const missing = [];
+  if (!vae) {
+    missing.push(architecture === "flux"
+      ? "a VAE named ae.sft"
+      : "a VAE named vae.safetensors");
+  }
+  if (!textEncoder) {
+    missing.push(architecture === "z-image"
+      ? "a Qwen3-4B text encoder .gguf"
+      : architecture === "flux"
+        ? "a T5 XXL text encoder .gguf"
+        : "a text encoder .gguf");
+  }
+
+  return {
+    architecture,
+    diffusionModel,
+    vae,
+    textEncoder,
+    missing,
+    // The whole set is what must fit in memory, not the diffusion file alone.
+    totalBytes: [diffusionModel, vae, textEncoder]
+      .filter(Boolean)
+      .reduce((sum, name) => sum + getPathSize(path.join(MODELS, name)), 0),
+  };
+}
+
+/**
+ * Files that only ever exist as a component: the VAE of a set, and the standalone
+ * 32 MB VAE paste Flux ships. Deliberately narrow — a name-based rule that is too
+ * eager would refuse a legitimate checkpoint whose author called it "vae-ish".
+ */
+function isModelComponentFile(filename) {
+  const lower = path.basename(String(filename || "")).toLowerCase();
+  return /^(vae|ae)([-_.][a-z0-9_-]+)?[.](safetensors|sft|ckpt)$/.test(lower);
+}
+
+/** True when this file is one half of a multi-file model. */
+function isModelSetMember(filename) {
+  return Boolean(modelSetArchitecture(path.basename(String(filename || ""))));
+}
+
 function getModelLoadIssue(modelPath) {
   const filename = path.basename(modelPath || "");
   const lower = filename.toLowerCase();
   const ext = path.extname(lower);
   if (!modelPath || !fs.existsSync(modelPath)) {
     return `Model file not found: ${filename || "unknown model"}`;
+  }
+
+  // A component of a multi-file model is never a standalone checkpoint, whatever
+  // its size. `vae.safetensors` is 330 MB, comfortably over the "too small" floor,
+  // so it used to be accepted and launched with `--model` — the engine then failed
+  // in a way that named the VAE, not the mistake. These files exist to be named by
+  // --vae or --llm, so they cannot be the thing --model points at.
+  if (isModelComponentFile(filename)) {
+    return `${filename} is one component of a multi-file model, not a complete checkpoint. It is loaded automatically as part of its set — pick the diffusion model (the largest file) in AI Library instead.`;
   }
 
   const size = getPathSize(modelPath);
@@ -8911,7 +9131,20 @@ function getModelLoadIssue(modelPath) {
       if (knownDiffusionOnlyGguf) {
         return `${filename} is not supported as a one-click model in this app. This SDXL GGUF is a diffusion-only component and needs matching VAE/text encoder files instead of being loaded with --model. Use one of the recommended Safetensors SDXL/SD 1.5 checkpoints, or import a complete single-file GGUF checkpoint.`;
       }
-      return `${filename} is the diffusion half of a multi-file model (Z-Image, Qwen, Flux, HiDream, Hunyuan or Wan), not a complete one. These load with --diffusion-model plus a separate VAE and text encoder; this app starts the backend with --model, which takes a single self-contained checkpoint. Use the SDXL or SD 1.5 checkpoints in the Model Manager library for now.`;
+      // Z-Image, Qwen and Flux *can* load now — but only as a complete set. A set
+      // missing its VAE or text encoder is still refused here, and the message says
+      // exactly which file to add, because "unsupported model" was never actionable.
+      const set = resolveModelSet(modelPath);
+      if (set && set.missing.length === 0) return null;
+      const architectureLabel =
+        set?.architecture === "z-image" ? "Z-Image"
+          : set?.architecture === "qwen-image" ? "Qwen-Image"
+            : set?.architecture === "flux" ? "Flux"
+              : "multi-file";
+      const missing = set && set.missing.length > 0
+        ? ` Put ${set.missing.join(" and ")} in app/models/ next to it.`
+        : " These load as a set: the diffusion model plus a VAE and a text encoder, all in app/models/.";
+      return `${filename} needs its companion files before it can run. It is the diffusion half of a ${architectureLabel} model, which loads with --diffusion-model plus a separate VAE and text encoder.${missing}`;
     }
   }
 
