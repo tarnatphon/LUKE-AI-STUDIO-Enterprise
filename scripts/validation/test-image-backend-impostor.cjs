@@ -36,10 +36,12 @@ const path = require("node:path");
 const http = require("node:http");
 const net = require("node:net");
 const { spawn } = require("node:child_process");
+const { pathToFileURL } = require("node:url");
 
 const root = path.resolve(__dirname, "..", "..");
 const SERVER = path.join(root, "scripts", "server", "serve.cjs");
 const GENERATOR = path.join(root, "app", "frontend", "src", "components", "Generator.jsx");
+const HINT = path.join(root, "app", "frontend", "src", "lib", "generation-hint.mjs");
 
 let passed = 0;
 let failed = 0;
@@ -125,15 +127,59 @@ async function main() {
   const generator = fs.readFileSync(GENERATOR, "utf8");
 
   console.log("=== 1. The readiness probe asks for the route it needs ===");
-  await check("it probes an sdapi route, not /v1/models", () => {
-    const probe = server.slice(server.indexOf("function pingBackendReady"), server.indexOf("function pingBackendReady") + 900);
-    assert.match(probe, /\/sdapi\/v1\//, "the probe must name a route only the real backend serves");
-    assert.doesNotMatch(probe, /\/v1\/models/, "/v1/models is answered by too many things to identify our backend");
+  /**
+   * The routes the pinned backend really serves, taken from its own source rather
+   * than from memory: leejet/stable-diffusion.cpp master-721-8caa3f9,
+   * examples/server/routes_sdapi.cpp, every `svr.Get`/`svr.Post` registration.
+   * master-685-19bdfe2 answers the same GET set. If the backend is re-tagged,
+   * read the new file and update this list — the point is that it is not guessed.
+   */
+  const PINNED_BACKEND_GET_ROUTES = new Set([
+    "/",
+    "/v1/models",
+    "/sdapi/v1/loras",
+    "/sdapi/v1/upscalers",
+    "/sdapi/v1/latent-upscale-modes",
+    "/sdapi/v1/samplers",
+    "/sdapi/v1/schedulers",
+    "/sdapi/v1/sd-models",
+    "/sdapi/v1/options",
+    "/sdcpp/v1/capabilities",
+  ]);
+
+  await check("every probe route is one the pinned backend actually serves", () => {
+    // The probe once used /sdapi/v1/progress. It exists in A1111, not here, so
+    // `ready` could never become true — and startBackendReadyPoll waits on this
+    // same probe, so a model would load and the app would never notice.
+    const listAt = server.indexOf("const BACKEND_READY_ROUTES");
+    assert.ok(listAt > 0, "the probe must state its routes in one place");
+    const list = server.slice(listAt, server.indexOf("];", listAt));
+    const routes = [...list.matchAll(/"(\/[^"]*)"/g)].map((m) => m[1]);
+    assert.ok(routes.length > 0, "expected at least one probe route");
+    for (const route of routes) {
+      assert.ok(
+        PINNED_BACKEND_GET_ROUTES.has(route),
+        `${route} is not a route the pinned backend serves — a probe there can never succeed`
+      );
+    }
+  });
+  await check("the probe does not rely on a single route", () => {
+    const listAt = server.indexOf("const BACKEND_READY_ROUTES");
+    const list = server.slice(listAt, server.indexOf("];", listAt));
+    const routes = [...list.matchAll(/"(\/[^"]*)"/g)].map((m) => m[1]);
+    assert.ok(routes.length >= 2, "one route is one re-tag away from stalling every model load");
+  });
+  await check("it does not use /v1/models, which too many things answer", () => {
+    const listAt = server.indexOf("const BACKEND_READY_ROUTES");
+    const list = server.slice(listAt, server.indexOf("];", listAt));
+    assert.doesNotMatch(list, /\/v1\/models/, "/v1/models cannot identify our backend");
   });
   await check("only a 2xx counts as ready", () => {
-    const probe = server.slice(server.indexOf("function pingBackendReady"), server.indexOf("function pingBackendReady") + 900);
-    assert.match(probe, /statusCode >= 200 && res\.statusCode < 300/);
-    assert.doesNotMatch(probe, /statusCode < 500/, "any-status-below-500 is the bug that let an impostor through");
+    const at = server.indexOf("function backendRouteAnswers");
+    assert.ok(at > 0, "the per-route check must exist");
+    const fn = server.slice(at, at + 900);
+    assert.match(fn, /statusCode >= 200 && res\.statusCode < 300/);
+    assert.doesNotMatch(fn, /statusCode < 500/, "any-status-below-500 is the bug that let an impostor through");
   });
 
   console.log("\n=== 2. Health does not claim a backend that is not ours ===");
@@ -161,73 +207,42 @@ async function main() {
   await check("the panel uses an error-aware hint", () => {
     assert.match(generator, /\{generationHint\(errorMsg\)\}/);
   });
-  // The hint is driven for real, through Vite's SSR build, rather than by
-  // grepping the source: a source assertion passed while the 405 branch was
-  // disabled, which is exactly the kind of test that proves nothing.
-  let hintFor = null;
-  await check("the hint can be rendered for a message", async () => {
-    const frontend = path.join(root, "app", "frontend");
-    const { createRequire } = require("node:module");
-    const { pathToFileURL } = require("node:url");
-    const fromFrontend = createRequire(path.join(frontend, "package.json"));
-    const vite = await import(pathToFileURL(fromFrontend.resolve("vite")).href);
-    const { default: react } = await import(pathToFileURL(fromFrontend.resolve("@vitejs/plugin-react")).href);
-
-    const cacheRoot = path.join(frontend, "node_modules", ".cache");
-    fs.mkdirSync(cacheRoot, { recursive: true });
-    const work = fs.mkdtempSync(path.join(cacheRoot, "hint-ssr-"));
-    const entryFile = path.join(work, "entry.jsx");
-    fs.writeFileSync(entryFile, [
-      `export { generationHint } from ${JSON.stringify(path.join(frontend, "src", "components", "Generator.jsx"))};`,
-      'export { createElement } from "react";',
-      'export { renderToStaticMarkup } from "react-dom/server";',
-    ].join("\n"));
-
-    await vite.build({
-      root: frontend, configFile: false, logLevel: "silent", plugins: [react()],
-      build: {
-        ssr: entryFile, outDir: path.join(work, "out"), emptyOutDir: true, minify: false,
-        rollupOptions: { output: { format: "cjs", entryFileNames: "hint.cjs" } },
-      },
-      ssr: { noExternal: true }, define: { "process.env.NODE_ENV": '"production"' },
-    });
-
-    globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
-    globalThis.window = { matchMedia: () => ({ matches: false }), addEventListener() {}, removeEventListener() {}, location: { origin: "" } };
-    globalThis.document = { visibilityState: "visible", addEventListener() {}, removeEventListener() {}, createElement: () => ({ click() {} }), body: { appendChild() {}, removeChild() {} } };
-
-    const built = require(path.join(work, "out", "hint.cjs"));
-    hintFor = (message) => {
-      const node = built.generationHint(message);
-      return node ? built.renderToStaticMarkup(node) : "";
-    };
-    fs.rmSync(work, { recursive: true, force: true });
-  });
+  // The hint is imported directly. It used to return JSX, so testing it meant
+  // bundling Generator.jsx with Vite — and the suite then failed with "Cannot find
+  // module 'vite'" whenever node_modules was absent instead of testing anything.
+  const { generationHint } = await import(pathToFileURL(HINT).href);
 
   await check("HTTP 405 is explained as the wrong server, not as a size", () => {
-    const html = hintFor("Generation failed (HTTP 405): Method Not Allowed");
-    assert.match(html, /not a size problem/i, "the user must be told this is not about resolution");
-    assert.match(html, /405/);
-    assert.match(html, /image backend/i);
-    assert.match(html, /Model Manager/);
-    assert.doesNotMatch(html, /512x512/, "resolution advice cannot fix a method mismatch");
+    const hint = generationHint("Generation failed (HTTP 405): Method Not Allowed");
+    assert.ok(hint, "a 405 must produce a hint");
+    assert.match(hint.text, /not a size problem/i, "the user must be told this is not about resolution");
+    assert.match(hint.text, /405/);
+    assert.match(hint.text, /image backend/i);
+    assert.match(hint.text, /Model Manager/);
+    assert.doesNotMatch(hint.text, /512x512/, "resolution advice cannot fix a method mismatch");
   });
   await check("HTTP 501 gets the same explanation", () => {
-    const html = hintFor("Generation failed (HTTP 501)");
-    assert.match(html, /not a size problem/i);
+    assert.match(generationHint("Generation failed (HTTP 501)").text, /not a size problem/i);
   });
   await check("an out-of-memory failure still gets the size advice", () => {
-    const html = hintFor("Generation failed (HTTP 500): CUDA error: out of memory");
-    assert.match(html, /512x512/);
-    assert.match(html, /out of memory/i);
+    const hint = generationHint("Generation failed (HTTP 500): CUDA error: out of memory");
+    assert.match(hint.text, /512x512/);
+    assert.match(hint.text, /out of memory/i);
   });
   await check("a 502/503 says the backend is not answering", () => {
-    const html = hintFor("Generation failed (HTTP 502)");
-    assert.match(html, /not answering/i);
-    assert.match(html, /Model Manager/);
+    const hint = generationHint("Generation failed (HTTP 502)");
+    assert.match(hint.text, /not answering/i);
+    assert.match(hint.text, /Model Manager/);
   });
   await check("an unrecognised failure gets no invented advice", () => {
-    assert.strictEqual(hintFor("Something entirely new went wrong"), "");
+    assert.strictEqual(generationHint("Something entirely new went wrong"), null);
+  });
+  await check("the component renders the hint it is given", () => {
+    assert.match(generator, /<GenerationHint hint=\{generationHint\(errorMsg\)\} \/>/);
+  });
+  await check("the hint module needs no bundler", () => {
+    const source = fs.readFileSync(HINT, "utf8");
+    assert.doesNotMatch(source, /from "react"|require\("react"\)/, "keeping it React-free is what makes it testable");
   });
 
   // ── 4. The real thing: an impostor on the backend port ─────────────────────

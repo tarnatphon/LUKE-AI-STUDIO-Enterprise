@@ -6206,31 +6206,53 @@ function markBackendReady() {
 }
 
 /**
- * Is *our* image backend answering on the backend port?
+ * Does *our* image backend answer on the backend port?
  *
- * This used to accept any status below 500 as "ready". Paths are a matter of
- * opinion: the moment something else holds the port — a Python http.server
- * answers a POST with 501, a bare file server with 405 — the app decided its
- * backend was up, proxied /sdapi/v1/txt2img straight into that stranger, and the
- * user saw "Generation failed (HTTP 405)" with a hint about lowering the
- * resolution. Reserving the port is not the same as serving the route.
+ * This is the check that has to tell our backend apart from whatever else might
+ * be holding the port. Two versions of it have now been wrong in opposite ways,
+ * so the constraint is written down here:
  *
- * So the probe asks for the route it needs and only 2xx counts. A backend that
- * is still loading its model answers an error, which is what the caller's
- * startup wait is for.
+ *   — It used to accept any status below 500 from /v1/models. Plenty of things
+ *     answer that, so a stray file server on 8080 counted as "backend ready",
+ *     and the user got that stranger's HTTP 405 when they pressed Generate.
+ *
+ *   — It then asked for /sdapi/v1/progress, which this backend does not have.
+ *     Verified against the pinned tag (leejet/stable-diffusion.cpp
+ *     master-721-8caa3f9, examples/server/routes_sdapi.cpp): its GET routes are
+ *     /, /v1/models, /sdapi/v1/{loras,upscalers,latent-upscale-modes,samplers,
+ *     schedulers,sd-models,options} and /sdcpp/v1/capabilities. Probing a route
+ *     that does not exist means never ready — and startBackendReadyPoll waits on
+ *     this same probe, so the model would load and the app would never notice.
+ *
+ * The first candidate is exact and cheap. The second answers "is an sdapi backend
+ * listening at all", so an upstream re-tag that renames one route cannot stall a
+ * model load behind a 404 we invented.
  */
-function pingBackendReady() {
+const BACKEND_READY_ROUTES = [
+  "/sdapi/v1/options",     // present in master-685 and master-721; GET; 200
+  "/sdapi/v1/sd-models",   // same, and it is the route whose body we parse elsewhere
+  "/sdcpp/v1/capabilities",
+];
+
+function backendRouteAnswers(routePath, timeoutMs = 1000) {
   return new Promise(resolve => {
-    const req = http.get(`http://127.0.0.1:${PORT_BACKEND}/sdapi/v1/progress`, res => {
+    const req = http.get(`http://127.0.0.1:${PORT_BACKEND}${routePath}`, res => {
       res.resume();
       resolve(res.statusCode >= 200 && res.statusCode < 300);
     });
-    req.setTimeout(1000, () => {
+    req.setTimeout(timeoutMs, () => {
       req.destroy();
       resolve(false);
     });
     req.on("error", () => resolve(false));
   });
+}
+
+async function pingBackendReady() {
+  for (const routePath of BACKEND_READY_ROUTES) {
+    if (await backendRouteAnswers(routePath)) return true;
+  }
+  return false;
 }
 
 function requestJson(url, payload = null, timeoutMs = 120000) {
