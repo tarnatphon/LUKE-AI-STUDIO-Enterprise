@@ -427,6 +427,19 @@ function ReferenceManager({
                     ?.assetId ||
                   null,
 
+                // Where the upload route actually put the bytes. Dropping this
+                // was the whole problem: the file is written to disk under
+                // `app/outputs/references/` and the app then remembered only an
+                // asset id, so on reload it had no way to get the picture back
+                // and kept a full-resolution base64 copy in localStorage
+                // instead — a few photos of which overflowed the quota.
+                existingPath:
+                  uploaded?.reference
+                    ?.existingPath ||
+                  uploaded?.asset
+                    ?.existingPath ||
+                  null,
+
                 role:
                   APPEARANCE_ROLE,
 

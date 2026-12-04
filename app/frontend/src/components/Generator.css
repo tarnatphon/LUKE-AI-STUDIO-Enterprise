@@ -1008,3 +1008,20 @@
     height: 15px;
   }
 }
+
+/* A reference whose bytes could not be kept in localStorage, or could not be
+   fetched back from disk. It sits directly under the reference panel, because
+   that is the tile it is talking about — a console warning is not a place the
+   owner of the app looks. */
+.generator-hint {
+  margin: 6px 0 0;
+  font-size: 0.78rem;
+  line-height: 1.45;
+  color: var(--m3-on-surface-variant, #9aa0a6);
+}
+
+.generator-hint-warn {
+  color: var(--m3-error, #f2b8b5);
+  border-left: 2px solid currentColor;
+  padding-left: 8px;
+}

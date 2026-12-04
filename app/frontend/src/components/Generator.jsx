@@ -1,6 +1,15 @@
 import React, { memo, useMemo, useState, useRef, useCallback, useEffect } from "react";
 import { Sparkles, Download, Copy, RefreshCw, Check, Trash2, ImagePlus, ChevronRight } from "lucide-react";
 import ReferenceManager from "./ReferenceManager";
+import {
+  REFERENCE_STORAGE_KEY,
+  blobToDataUrl,
+  describeDroppedSources,
+  referenceFileUrl,
+  referenceHasSource,
+  referencesNeedingHydration,
+  toPersistedReferences,
+} from "../lib/reference-storage.mjs";
 import QualityPanel from "./QualityPanel";
 import { 
   generateImage, 
@@ -244,12 +253,68 @@ function Generator({
   const abortControllerRef = useRef(null);
   const hasRealGenerationStepRef = useRef(false);
 
+  // A reference with a disk copy is remembered by URL, not by bytes. Writing the
+  // base64 sources here is what used to overflow the ~5 MB quota and lose the
+  // whole panel on the next reload, so the write now goes through
+  // `toPersistedReferences`, which keeps only what localStorage can hold and
+  // reports what it had to leave out.
+  const [referenceDroppedNote, setReferenceDroppedNote] = useState("");
+
   useEffect(() => {
+    const { items, droppedSourceNames } = toPersistedReferences(referenceImages);
     try {
-      localStorage.setItem("image-generator-references", JSON.stringify(referenceImages));
+      localStorage.setItem(REFERENCE_STORAGE_KEY, JSON.stringify(items));
+      setReferenceDroppedNote(describeDroppedSources(droppedSourceNames));
     } catch (err) {
+      // Even the reduced list can exceed the quota: other keys share the origin.
+      // Say so rather than logging a warning nobody sees.
       console.warn("Could not persist reference images", err);
+      setReferenceDroppedNote(
+        "The reference list is too large to remember between reloads — remove some references, or upload them again after restarting."
+      );
     }
+  }, [referenceImages]);
+
+  // References restored from localStorage carry a URL, not bytes. Fetch those
+  // back once per mount so the panel can preview them and the request has
+  // something to send — and mark the ones that no longer exist on disk, instead
+  // of leaving a tile that looks usable and produces nothing.
+  const referenceHydrationRef = useRef(new Set());
+  useEffect(() => {
+    const pending = referencesNeedingHydration(referenceImages, {
+      attempted: [...referenceHydrationRef.current],
+    });
+    if (pending.length === 0) return;
+    let cancelled = false;
+
+    (async () => {
+      for (const item of pending) {
+        referenceHydrationRef.current.add(item.id);
+        const url = item.url || referenceFileUrl(item.existingPath);
+        try {
+          const response = await fetch(url);
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          const dataUrl = await blobToDataUrl(await response.blob());
+          if (cancelled) return;
+          setReferenceImages((prev) =>
+            prev.map((entry) => (entry.id === item.id ? { ...entry, src: dataUrl, sourceMissing: false } : entry))
+          );
+        } catch (err) {
+          if (cancelled) return;
+          console.warn("[references] Could not restore a reference image", item.id, err?.message || err);
+          setReferenceImages((prev) =>
+            prev.map((entry) => (entry.id === item.id ? { ...entry, sourceMissing: true } : entry))
+          );
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+    // Runs on the reference list, but each id is attempted once (the ref above),
+    // so a failed fetch does not retry on every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [referenceImages]);
 
   useEffect(() => {
@@ -260,7 +325,14 @@ function Generator({
     }
   }, [normalizedReferenceSettings]);
 
-  const activeReferences = referenceImages.filter((item) => item.enabled);
+  const enabledReferences = referenceImages.filter((item) => item.enabled);
+  // A reference whose bytes never came back (the file is gone from disk, or the
+  // upload failed) is not usable. Counting it as active used to send
+  // `src: undefined` and generate as if the user had attached nothing, while the
+  // panel still showed the tile. Keep the two lists apart so the difference can
+  // be said out loud.
+  const activeReferences = enabledReferences.filter(referenceHasSource);
+  const missingReferences = enabledReferences.filter((item) => !referenceHasSource(item));
 
   // The numbers this prompt will really be generated with.
   //
@@ -318,13 +390,21 @@ function Generator({
   }, [activeReferences]);
 
   const buildReferenceStatusText = useCallback(() => {
-    if (activeReferences.length === 0) return "No active reference images";
+    // A reference that is switched on but has no bytes is worth naming here: the
+    // count on the Generate button would otherwise say "0 references" beside a
+    // panel showing tiles, and the user has no way to tell why.
+    const missing = missingReferences.length > 0
+      ? ` • ${missingReferences.length} reference${missingReferences.length === 1 ? "" : "s"} missing its image — upload again`
+      : "";
+    if (activeReferences.length === 0) {
+      return missing ? `No active reference images${missing}` : "No active reference images";
+    }
     const roles = activeReferences.reduce((acc, item) => {
       acc[item.role] = (acc[item.role] || 0) + 1;
       return acc;
     }, {});
-    return `${activeReferences.length} appearance reference${activeReferences.length === 1 ? "" : "s"} active • Face / hair / clothing lock enabled`;
-  }, [activeReferences]);
+    return `${activeReferences.length} appearance reference${activeReferences.length === 1 ? "" : "s"} active • Face / hair / clothing lock enabled${missing}`;
+  }, [activeReferences, missingReferences]);
 
   // Core prompt enhance/translate routine shared by the manual Enhance button
   // and auto-translate on Generate. Returns the enhanced English prompt, or
@@ -1165,6 +1245,15 @@ function Generator({
                     onUseAsBase={handleUseReferenceAsBase}
                     disabled={isGenerating}
                   />
+
+                  {/* Said where the references are, not in a console warning:
+                      a source that could not be kept or fetched back means that
+                      tile will produce nothing until it is uploaded again. */}
+                  {referenceDroppedNote ? (
+                    <p className="generator-hint generator-hint-warn" role="status">
+                      {referenceDroppedNote}
+                    </p>
+                  ) : null}
 
                   {/* Seed + engine. Steps / CFG / sampler now live in the
                       quality panel, which is where they take effect. */}
