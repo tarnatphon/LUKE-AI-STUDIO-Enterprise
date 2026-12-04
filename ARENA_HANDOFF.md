@@ -59,6 +59,29 @@ frontend import ไฟล์นั้นตรง ๆ อยู่แล้ว (
 ให้เรียก `detectModelFamily()` จาก `image-quality.cjs` แทนตารางของตัวเอง · **ห้ามยก
 `image-recipes.mjs` มา**
 
+**ทำไปแล้วบางส่วน — PR #174 (`main` = `90793af`): ชั้นเก็บภาพอ้างอิง.** ไม่ได้ยก
+`reference-storage.mjs` ของ PR #39 มาตรง ๆ แต่เขียนใหม่ให้เข้ากับ `main` วันนี้
+(ของเดิมอ้าง `asset.url` ที่ route ไม่ได้คืน) แล้วต่อสายจริง · **บั๊กต้นเหตุ**:
+`POST /api/references/upload` เขียนไฟล์ลง `app/outputs/references/` แล้วคืน
+`reference.existingPath` — แต่ `ReferenceManager.jsx` เก็บแค่ `asset.assetId`
+**ทิ้ง path** แอปจึงอ่านไฟล์ที่ตัวเองเพิ่งเขียนไม่ได้ และเก็บ base64 เต็มความละเอียด
+เป็นแหล่งความจริงเดียวใน localStorage (~5 MB/origin → ภาพถ่ายไม่กี่ใบก็เต็ม write
+throw แล้วผู้ใช้เสียภาพอ้างอิงทั้งแผงตอน reload) · และไม่มีทางเสิร์ฟคืนได้เลย เพราะ
+`/api/output-file` ทำ `path.basename()` กับ query ไฟล์ใน `references/` จึงไม่รอด ·
+**ตอนนี้**: `GET /api/reference-file` (ชื่อ content-addressed → `immutable`), เก็บ
+แค่ metadata + URL, เก็บ base64 เฉพาะรายการที่ไม่มีสำเนาบนดิสก์ภายใต้งบ newest-first
+และ **บอกชื่อรายการที่เก็บไม่ได้** ในแผง, `referencesNeedingHydration()` บอกว่าต้อง
+ดึงอะไรกลับ, รายการที่ไม่มีไบต์ **ไม่ถูกนับเป็น active** (เดิมส่ง `src: undefined`
+แล้ว generate ราวกับไม่ได้แนบอะไร ทั้งที่ยังเห็นไทล์อยู่) · เทสต์ใหม่
+`test-reference-file-roundtrip.cjs` **43 checks** รวมการรันเซิร์ฟเวอร์จริงเสิร์ฟไฟล์
+จริง · **กับดักที่เจอ**: `?filename=..` ให้ `basename("..")` = `..` ซึ่งมีอยู่จริง
+(เป็นไดเรกทอรี) → ถ้าเช็คแค่ `existsSync` จะได้ **500 พร้อม absolute path ของเซิร์ฟเวอร์**
+ไม่ใช่ 404 → containment check คือสิ่งที่กันเคสนี้ ไม่ใช่ basename · และ traversal
+`../../secret.txt` **ผ่านถึงแม้ถอด containment** เพราะ basename จัดการอยู่แล้ว —
+assertion แบบนั้นไม่พิสูจน์อะไร ต้องใช้เคสไดเรกทอรี · `run-all` → **234 passed ·
+0 failed · 0 blocked** · **ยังเหลือ**: `reference-router.mjs` (`planReferenceFit` /
+`planReferenceRoute` — 42/46) ยังไม่ได้ต่อสายใน `Generator.jsx`
+
 **คำสั่งเดียวที่ต้องจำ (Mac ที่ `/Volumes/AI`) — ต้องเป็นบรรทัดเดียวที่ก๊อปปี้แปะได้ทันที:**
 
 ```bash
