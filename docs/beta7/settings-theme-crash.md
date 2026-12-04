@@ -45,7 +45,7 @@ RENDER THREW: THEMES.map is not a function
 ## 4. เช็คบน Mac หลัง merge
 
 ```bash
-cd /volumes/ai
+cd /Volumes/AI
 git fetch origin && git checkout main && git pull --ff-only
 ./mac.sh          # ปิดแอปให้สนิทก่อน; launcher rebuild dist เอง
 ```

@@ -76,7 +76,7 @@ process เก่ากระทบแค่ API/health ไม่มีทาง
 ## 4. เช็คบน Mac หลัง merge
 
 ```bash
-cd /volumes/ai
+cd /Volumes/AI
 git fetch origin && git checkout main && git pull --ff-only
 ./mac.sh          # ต้องปิดแอปให้สนิทก่อน (PR #86 rebuild dist เอง)
 ```

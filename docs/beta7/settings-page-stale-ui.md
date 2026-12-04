@@ -18,7 +18,7 @@
 ## ✅ เช็คบน Mac ภายใน 1 นาที (copy-paste ได้เลย)
 
 ```bash
-cd /volumes/ai
+cd /Volumes/AI
 git log --oneline -1
 cat app/dist/build-info.json
 curl -sS --max-time 5 http://127.0.0.1:1420/api/health | python3 -c "import json,sys; d=json.load(sys.stdin); s=d.get('source',{}); f=d.get('frontend',{}); p=d.get('process',{}); print('checkout :', s.get('shortCommit')); print('bundle   :', f.get('shortCommit')); print('stale    :', f.get('stale')); print('process  :', p.get('shortCommit')); print('restart  :', d.get('restartRequired'))"
@@ -44,14 +44,14 @@ grep -l 'Storage locations' app/dist/assets/*.js | head -3
 ## วิธีอัปเดตให้ถูกต้อง (สำคัญ: ต้องปิดแอปก่อน)
 
 ```bash
-cd /volumes/ai
+cd /Volumes/AI
 git fetch origin && git checkout main && git pull --ff-only
 ./mac.sh
 ```
 
 - `git pull` อย่างเดียว **ไม่พอ** — `serve.cjs` ถูกโหลดเข้าหน่วยความจำตอนสตาร์ท ต้อง quit แล้วรัน launcher ใหม่
 - `./mac.sh` จะพิมพ์ ` [dist] bundle was built from ... rebuilding the frontend.` ถ้า stamp ไม่ตรง (PR #86) แล้วตรวจ stamp ซ้ำก่อนเปิดแอป
-- **ไม่ต้อง** `npx vite build` เอง / ไม่ต้องย้าย `/volumes/ai` / ไม่ต้องแก้ `node_modules_mac`
+- **ไม่ต้อง** `npx vite build` เอง / ไม่ต้องย้าย `/Volumes/AI` / ไม่ต้องแก้ `node_modules_mac`
 - หลังแอปขึ้น ให้ **Cmd+Shift+R** (หรือเปิด tab ใหม่) เพื่อไล่ `index.html` ที่แคชไว้
 
 ถ้าทำครบแล้วยังเพี้ยน ให้ paste ผล 5 คำสั่งข้างบน + ข้อความ `[dist]` / `[storage]` ที่ launcher พิมพ์มาได้เลยครับ
