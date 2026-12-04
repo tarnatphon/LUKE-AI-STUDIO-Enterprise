@@ -6,7 +6,10 @@ const path = require("node:path");
 const SEARCHABLE_EXTENSIONS = new Set([
   ".txt", ".md", ".markdown", ".csv", ".tsv", ".log", ".rtf", ".tex", ".diff", ".patch",
   ".json", ".jsonl", ".xml", ".yaml", ".yml", ".toml", ".ini", ".env", ".properties", ".conf", ".cfg",
-  ".js", ".jsx", ".ts", ".tsx", ".py", ".css", ".scss", ".html", ".java", ".cpp", ".c", ".h",
+  // .cjs/.mjs are ordinary JavaScript in this product (the whole server and
+  // most of the validation suites are .cjs), so leaving them out made the busy
+  // directories look empty of code.
+  ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts", ".py", ".css", ".scss", ".html", ".java", ".cpp", ".c", ".h",
   ".rs", ".go", ".sh", ".bat", ".ps1", ".sql", ".vue", ".svelte", ".php", ".rb", ".swift", ".kt",
   ".gradle", ".cmake",
 ]);
@@ -19,6 +22,11 @@ const MAX_DOCUMENT_BYTES = 10 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 20 * 1024 * 1024;
 const CHUNK_CHARS = 1400;
 const CHUNK_OVERLAP = 250;
+// Literal search hits are what a text search is for; keep the list bounded so a
+// common word in a large folder cannot return an unbounded payload.
+const MAX_MATCHES = 40;
+const MAX_MATCHES_PER_FILE = 5;
+const MAX_SNIPPET_CHARS = 240;
 const CACHE_TTL_MS = 30_000;
 const indexCache = new Map();
 
@@ -98,14 +106,29 @@ function tokenize(value) {
 function chunkText(content, filePath) {
   const chunks = [];
   let start = 0;
+  let line = 1;
+  let countedUpTo = 0;
   while (start < content.length) {
     let end = Math.min(content.length, start + CHUNK_CHARS);
     if (end < content.length) {
       const boundary = Math.max(content.lastIndexOf("\n", end), content.lastIndexOf(" ", end));
       if (boundary > start + CHUNK_CHARS / 2) end = boundary;
     }
-    const text = content.slice(start, end).trim();
-    if (text) chunks.push({ path: filePath, start, end, text, tokens: tokenize(`${filePath} ${text}`) });
+    // Chunks are character offsets, which mean nothing to a reader — or to a
+    // model deciding which part of a file to open. Carry the 1-based line the
+    // chunk starts on so a search hit can say "file:line". Everything counted
+    // so far is consumed in order, so this stays a prefix count, not a rescan.
+    for (let index = countedUpTo; index < start; index += 1) {
+      if (content.charCodeAt(index) === 10) line += 1;
+    }
+    countedUpTo = start;
+    const raw = content.slice(start, end);
+    const text = raw.trim();
+    // `trim()` drops leading whitespace, which can include newlines: count them
+    // so `line + offset` still addresses the real line in the real file.
+    const leading = raw.slice(0, raw.length - raw.trimStart().length);
+    const trimmedLines = (leading.match(/\n/g) || []).length;
+    if (text) chunks.push({ path: filePath, start, end, line: line + trimmedLines, text, tokens: tokenize(`${filePath} ${text}`) });
     if (end >= content.length) break;
     start = Math.max(start + 1, end - CHUNK_OVERLAP);
   }
@@ -120,6 +143,7 @@ async function buildProjectIndex(rootValue) {
   const queue = [root];
   let filesIndexed = 0;
   let bytesIndexed = 0;
+  let oversizedFiles = 0;
   while (queue.length && filesIndexed < MAX_FILES && bytesIndexed < MAX_TOTAL_BYTES) {
     const directory = queue.shift();
     const entries = await fs.readdir(directory, { withFileTypes: true }).catch(() => []);
@@ -135,6 +159,9 @@ async function buildProjectIndex(rootValue) {
       if (!SEARCHABLE_EXTENSIONS.has(extension) && !SEARCHABLE_DOCUMENTS.has(extension) && !SEARCHABLE_NAMES.has(entry.name.toLowerCase())) continue;
       const stats = await fs.stat(target).catch(() => null);
       const fileByteLimit = SEARCHABLE_DOCUMENTS.has(extension) ? MAX_DOCUMENT_BYTES : MAX_FILE_BYTES;
+      // A file skipped for size is not indexed, so a search cannot find it.
+      // Count it: "no matches" and "too big to index" are different answers.
+      if (stats && stats.size > fileByteLimit) oversizedFiles += 1;
       if (!stats || stats.size > fileByteLimit || bytesIndexed + stats.size > MAX_TOTAL_BYTES) continue;
       const buffer = await fs.readFile(target).catch(() => null);
       if (!buffer) continue;
@@ -152,14 +179,18 @@ async function buildProjectIndex(rootValue) {
       bytesIndexed += stats.size;
     }
   }
-  const index = { root, chunks, filesIndexed, bytesIndexed, createdAt: Date.now() };
+  // A capped walk makes "no matches" ambiguous: the file may simply not have
+  // been indexed. Record the fact so the answer can say so instead of implying
+  // the pattern is absent from the folder.
+  const truncated = filesIndexed >= MAX_FILES || bytesIndexed >= MAX_TOTAL_BYTES;
+  const index = { root, chunks, filesIndexed, bytesIndexed, truncated, oversizedFiles, createdAt: Date.now() };
   indexCache.set(root, index);
   return index;
 }
 
 async function searchProjectFiles({ root, query, limit = 8 }) {
   const terms = tokenize(query);
-  if (!terms.length) return { root, query: String(query || ""), results: [], filesIndexed: 0, chunksIndexed: 0 };
+  if (!terms.length) return { root, query: String(query || ""), results: [], matches: [], count: 0, limitReached: false, filesIndexed: 0, filesTruncated: false, filesSkippedTooLarge: 0, chunksIndexed: 0 };
   const index = await buildProjectIndex(root);
   const cappedLimit = Math.max(1, Math.min(12, Number(limit) || 8));
   const normalizedQuery = String(query || "").trim().toLocaleLowerCase();
@@ -187,7 +218,50 @@ async function searchProjectFiles({ root, query, limit = 8 }) {
     if (selected.length >= cappedLimit) break;
   }
   const results = selected.map(({ tokens, ...item }) => item);
-  return { root: index.root, query: String(query), results, filesIndexed: index.filesIndexed, chunksIndexed: index.chunks.length, indexedAt: new Date(index.createdAt).toISOString() };
+  // Chunks are a retrieval unit, not an answer: 1400 characters of surrounding
+  // context is how a hit is ranked, but "where does this identifier appear"
+  // needs the exact line. The agent's search_code promises `file:line` hits, so
+  // the literal matches are computed here too — otherwise the chat executor has
+  // nothing to show but scored blobs and the model has to read a whole file to
+  // find a line already in hand.
+  const matches = [];
+  if (normalizedQuery) {
+    const perFileMatches = new Map();
+    for (const chunk of index.chunks) {
+      if (matches.length >= MAX_MATCHES) break;
+      const seen = perFileMatches.get(chunk.path) || 0;
+      if (seen >= MAX_MATCHES_PER_FILE) continue;
+      const lines = chunk.text.split("\n");
+      for (let offset = 0; offset < lines.length; offset += 1) {
+        if (matches.length >= MAX_MATCHES) break;
+        if ((perFileMatches.get(chunk.path) || 0) >= MAX_MATCHES_PER_FILE) break;
+        if (lines[offset].toLocaleLowerCase().indexOf(normalizedQuery) === -1) continue;
+        const entry = {
+          file: chunk.path,
+          line: chunk.line + offset,
+          text: lines[offset].trim().slice(0, MAX_SNIPPET_CHARS),
+        };
+        // Chunks overlap, so the same line can appear in two of them.
+        if (!matches.some((existing) => existing.file === entry.file && existing.line === entry.line)) {
+          matches.push(entry);
+          perFileMatches.set(chunk.path, (perFileMatches.get(chunk.path) || 0) + 1);
+        }
+      }
+    }
+  }
+  return {
+    root: index.root,
+    query: String(query),
+    results,
+    matches,
+    count: matches.length,
+    limitReached: matches.length >= MAX_MATCHES,
+    filesIndexed: index.filesIndexed,
+    filesTruncated: index.truncated === true,
+    filesSkippedTooLarge: index.oversizedFiles,
+    chunksIndexed: index.chunks.length,
+    indexedAt: new Date(index.createdAt).toISOString(),
+  };
 }
 
 async function invalidateProjectIndex(rootValue) {

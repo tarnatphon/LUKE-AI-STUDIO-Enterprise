@@ -23371,6 +23371,14 @@ const handleRequest = async (req, res) => {
         ok: true,
         root,
         filesIndexed: found.filesIndexed,
+        filesTruncated: found.filesTruncated === true,
+        filesSkippedTooLarge: found.filesSkippedTooLarge ?? 0,
+        count: found.count,
+        limitReached: found.limitReached,
+        // `matches` are the literal `file:line` hits; `results` are the ranked
+        // context chunks they came from. The chat agent's search_code tool
+        // promises the former, so both are sent and the executor picks matches.
+        matches: found.matches,
         results: found.results,
       });
     } catch (error) {

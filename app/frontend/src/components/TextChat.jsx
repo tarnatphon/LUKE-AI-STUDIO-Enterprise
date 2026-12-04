@@ -131,6 +131,11 @@ const formatLoadDuration = (ms) => {
 };
 
 const MAX_WORK_TOOL_RESULT_CHARS = 24000;
+// The per-result budget for rendered tool output (see formatChatToolResults).
+// A directory listing is cut to leave room for its own count line and the note
+// that says how much of it the model cannot see.
+const TOOL_RESULT_CHAR_BUDGET = 4000;
+const DIR_LISTING_RENDER_BUDGET = TOOL_RESULT_CHAR_BUDGET - 400;
 /**
  * How many times a cut-off answer is carried on automatically. Two means an
  * answer can grow to three times the token cap before it stops and asks —
@@ -295,16 +300,131 @@ function encodeAudioBufferAsWav(audioBuffer) {
 
 function parseWorkActions(content) {
   const actions = [];
-  const pattern = /```luke-actions\s*([\s\S]*?)```/gi;
+  // Path A is the fallback whenever tool-calling is off or the model answers in
+  // prose, so it has to survive what a model actually writes: prose inside the
+  // fence, a trailing comma, single quotes, and — because the payload is a
+  // JSON *string* containing a whole file — a ```js fence nested inside the
+  // content. A lazy `[\s\S]*?` stops at that inner closing fence and leaves a
+  // truncated object, which `JSON.parse` then rejected into an empty batch, so
+  // the action was dropped and the turn answered with nothing.
+  const text = String(content || "");
+  const open = /```luke-actions[^\n]*\n/gi;
   let match;
-  while ((match = pattern.exec(String(content || "")))) {
-    try {
-      const parsed = JSON.parse(match[1].trim());
+  while ((match = open.exec(text))) {
+    const bodyStart = match.index + match[0].length;
+    for (const body of candidateActionBodies(text, bodyStart)) {
+      const parsed = parseJsonLoosely(body);
       const batch = Array.isArray(parsed) ? parsed : parsed?.actions;
-      if (Array.isArray(batch)) actions.push(...batch);
-    } catch {}
+      if (Array.isArray(batch) && batch.length) {
+        actions.push(...batch);
+        // Continue scanning after this block, not from inside it.
+        open.lastIndex = Math.max(open.lastIndex, bodyStart + body.length + 3);
+        break;
+      }
+    }
   }
   return actions.slice(0, 8);
+}
+
+/**
+ * Bodies to try for one ```luke-actions block, longest first.
+ *
+ * 1. up to the last closing fence in the remaining text (keeps a nested fence
+ *    inside a JSON string intact),
+ * 2. up to the first closing fence (the old behaviour, for a block whose body
+ *    really does end at the first fence),
+ * 3. just the `{...}` span, when the body has prose around the object.
+ */
+function candidateActionBodies(text, bodyStart) {
+  const rest = text.slice(bodyStart);
+  const bodies = [];
+  const push = (value) => {
+    const trimmed = String(value || "").trim();
+    if (trimmed && !bodies.includes(trimmed)) bodies.push(trimmed);
+  };
+  const lastFence = rest.lastIndexOf("```");
+  if (lastFence > 0) push(rest.slice(0, lastFence));
+  const firstFence = rest.indexOf("```");
+  if (firstFence > 0) push(rest.slice(0, firstFence));
+  const braceStart = rest.indexOf("{");
+  const braceEnd = rest.lastIndexOf("}");
+  if (braceStart !== -1 && braceEnd > braceStart) push(rest.slice(braceStart, braceEnd + 1));
+  return bodies;
+}
+
+/**
+ * Parse a JSON string the way a tolerant reader would: as-is first, then with
+ * trailing commas removed, then with single quotes requoted. Returns undefined
+ * when none of those read, so the caller can try the next candidate body.
+ */
+function parseJsonLoosely(value) {
+  const text = String(value ?? "").trim();
+  if (!text) return undefined;
+  const attempts = [text, text.replace(/,\s*([}\]])/g, "$1")];
+  for (const attempt of attempts) {
+    try { return JSON.parse(attempt); } catch { /* next */ }
+  }
+  const requoted = text.replace(/'([^'\\]*(?:\\.[^'\\]*)*)'/g, (_match, inner) => `"${inner.replace(/"/g, '\\"')}"`);
+  try { return JSON.parse(requoted.replace(/,\s*([}\]])/g, "$1")); } catch { return undefined; }
+}
+
+/**
+ * Parse the JSON a model put in a tool call's `arguments`.
+ *
+ * Small local models do not always emit clean JSON: a trailing comma, a
+ * truncated object, a single-quoted string or a wrapped "```json" fence are all
+ * common. `JSON.parse` rejects each of them, and the old code answered every
+ * rejection with `{}` — so a call that said `{"path":"a.js"}` arrived as a call
+ * with no path, and the model was told "a path is required" about a path it had
+ * plainly supplied. That sends it off to fix the wrong thing, or to retry the
+ * same call, which fails identically.
+ *
+ * Returns `{ args, error }`: `error` is null when the text parsed, and a short
+ * reason when it did not, so the caller can say what was wrong instead of
+ * pretending the model omitted every field.
+ */
+function parseToolArguments(raw) {
+  const text = String(raw ?? "").trim();
+  if (!text) return { args: {}, error: null };
+  const accept = (value) => {
+    if (Array.isArray(value)) return value.length ? { args: value[0], error: null } : { args: {}, error: "the arguments were an empty array" };
+    if (value && typeof value === "object") return { args: value, error: null };
+    return null;
+  };
+  const direct = (() => {
+    try { return { args: JSON.parse(text), error: null }; } catch { return null; }
+  })();
+  if (direct) {
+    // Some backends double-encode the object as a JSON string: `"{\"a\":1}"`.
+    // Unwrap before the brace scan, which would otherwise pick up the escaped
+    // braces inside the string and repair nothing.
+    if (typeof direct.args === "string") {
+      const nested = parseToolArguments(direct.args);
+      if (nested.error === null) return nested;
+    }
+    const accepted = accept(direct.args);
+    if (accepted) return accepted;
+  }
+  // A fenced block, or prose before/after the object: take the outermost braces.
+  const first = text.indexOf("{");
+  const last = text.lastIndexOf("}");
+  if (first !== -1 && last > first) {
+    const slice = text.slice(first, last + 1);
+    for (const candidate of [slice, slice.replace(/,\s*([}\]])/g, "$1")]) {
+      try {
+        const accepted = accept(JSON.parse(candidate));
+        if (accepted) return accepted;
+      } catch { /* try the next repair */ }
+    }
+    // Single-quoted keys/values, as some models emit.
+    const requoted = slice.replace(/'([^'\\]*(?:\\.[^'\\]*)*)'/g, (match, inner) => `"${inner.replace(/"/g, '\\"')}"`);
+    try {
+      const accepted = accept(JSON.parse(requoted.replace(/,\s*([}\]])/g, "$1")));
+      if (accepted) return accepted;
+    } catch { /* fall through to the error */ }
+    return { args: {}, error: "the arguments were not valid JSON" };
+  }
+  return { args: {}, error: "the arguments were not valid JSON" };
 }
 
 /**
@@ -312,17 +432,13 @@ function parseWorkActions(content) {
  * `executeChatFolderActions` already expects. The schemas in agent-tools.mjs use
  * the same parameter names the executor reads (path, content, pattern, edits,
  * command, tasks, ...), so the parsed arguments spread straight onto `tool`.
+ * `argumentError` is carried through so a malformed call is reported as
+ * malformed rather than as a call that omitted everything.
  */
 function toolCallToAction(call) {
   const fn = call?.function || {};
-  let args = {};
-  try {
-    const parsed = JSON.parse(String(fn.arguments || "{}"));
-    args = parsed && typeof parsed === "object" ? parsed : {};
-  } catch {
-    args = {};
-  }
-  return { tool: String(fn.name || ""), ...args };
+  const { args, error } = parseToolArguments(fn.arguments);
+  return { tool: String(fn.name || ""), ...args, argumentError: error };
 }
 
 /**
@@ -330,6 +446,36 @@ function toolCallToAction(call) {
  * the agent did rather than only the results. Each call renders as
  * `tool(primary-arg)` — the path, command, pattern or id that identifies it.
  */
+/**
+ * What the user is taking on by approving this chat-folder action.
+ *
+ * A chat folder is not a Work project: its grant belongs to the conversation,
+ * and the Work run endpoints (begin/review/revert) refuse chat scope, so nothing
+ * here joins a shadow backup. Work Mode's "one click undoes the lot" therefore
+ * does not apply, and the confirmation used to say nothing about it. Say what is
+ * true: the change is real, and undoing it means editing the file again. A
+ * command that writes is the same story.
+ */
+function chatEditRiskLine(tool) {
+  if (["write_file", "apply_patch", "create_file", "terminal"].includes(tool)) {
+    return "This cannot be undone from here: chat folders have no run backup, so reversing it means editing the file back (or a git revert).";
+  }
+  return "";
+}
+
+/**
+ * A write whose content is missing, empty or only whitespace would replace the
+ * file with nothing. That is what a truncated or malformed tool call looks
+ * like, not an instruction to clear a file, and it loses the user's work while
+ * reporting success. Both executors refuse it before asking anyone to approve.
+ */
+const BLANK_WRITE_REFUSAL = "This write has no content, so it would replace the file with nothing. Send the complete new content, or use apply_patch to change specific lines.";
+
+function isBlankWrite(tool, action) {
+  if (tool !== "write_file" && tool !== "create_file") return false;
+  return String(action?.content ?? "").trim().length === 0;
+}
+
 function summariseCalls(actions) {
   return (Array.isArray(actions) ? actions : [])
     .map((action) => {
@@ -346,6 +492,280 @@ function summariseCalls(actions) {
     })
     .filter(Boolean)
     .join(", ");
+}
+/**
+ * Render a chat folder tool round's results as readable blocks instead of a
+ * raw JSON blob. Each call becomes `- tool(target): ok|failed` followed by its
+ * actual output — the model still sees the file contents, search hits and
+ * command output it needs to carry on, but the user reads structured text
+ * rather than a JSON dump.
+ */
+function formatChatToolResults(results) {
+  const perResultCap = TOOL_RESULT_CHAR_BUDGET;
+  const renderValue = (value) => {
+    if (value == null) return "";
+    if (typeof value === "string") return value;
+    if (Array.isArray(value)) {
+      return value
+        .map((item) => (typeof item === "string" ? item : JSON.stringify(item)))
+        .join("\n");
+    }
+    if (typeof value === "object") return JSON.stringify(value, null, 2);
+    return String(value);
+  };
+  // Render each tool's result in its readable form rather than a JSON envelope.
+  // The server returns structured objects whose meaningful content is already
+  // text (file content, a pre-formatted map, directory entries, search hits);
+  // JSON-stringifying the whole object would bury that text in escaping.
+  const renderToolDetail = (tool, value) => {
+    if (value == null) return "";
+    if (tool === "read_file" || tool === "review_diff") {
+      if (typeof value === "string") return value;
+      if (typeof value === "object" && typeof value.content === "string") {
+        const lineCount = value.content.split("\n").length;
+        const meta = [value.filePath, `${value.size ?? "?"} bytes`, `${lineCount} line${lineCount === 1 ? "" : "s"}`, value.modifiedAt ? `modified ${value.modifiedAt}` : null].filter(Boolean).join(" — ");
+        const fmt = value.sourceFormat ? ` (${value.sourceFormat} document${value.readOnly ? ", read-only" : ""})` : "";
+        const note = value.truncated
+          ? "\n[file content was truncated by the server; use read_outline for its structure or read a smaller file]"
+          : "";
+        return `${meta}${fmt}
+${value.content}${note}`;
+      }
+      return renderValue(value);
+    }
+    if (tool === "list_directory" && typeof value === "object" && Array.isArray(value.entries)) {
+      const dirs = value.entries.filter((entry) => entry && entry.isDirectory).length;
+      const count = `${value.entries.length} entr${value.entries.length === 1 ? "y" : "ies"}${dirs ? ` (${dirs} director${dirs === 1 ? "y" : "ies"})` : ""}`;
+      const listing = value.entries
+        .map((entry) => {
+          const label = entry?.path ?? entry?.name ?? String(entry);
+          return entry && entry.isDirectory ? `${label}/` : label;
+        })
+        .join("\n");
+      // A big folder is cut at the per-result budget, and the page note only
+      // reports characters. Say the listing is incomplete and name how much, or
+      // "800 entries" reads as "800 entries you can see", and a file that is not
+      // in the visible part looks like it does not exist.
+      const shownChars = count.length + 1 + listing.length;
+      if (shownChars <= DIR_LISTING_RENDER_BUDGET) return `${count}\n${listing}`;
+      let kept = listing.slice(0, DIR_LISTING_RENDER_BUDGET - count.length - 120);
+      kept = kept.slice(0, kept.lastIndexOf("\n") + 1 || kept.length).trimEnd();
+      const shown = kept ? kept.split("\n").length : 0;
+      const left = value.entries.length - shown;
+      return `${count}\n${kept}\n[only the first ${shown} of ${value.entries.length} entries are shown — ${left} more were cut for length. List a subfolder, or read a file by name.]`;
+    }
+    if (tool === "search_code" && typeof value === "object") {
+      const hits = Array.isArray(value) ? value : (Array.isArray(value.hits) ? value.hits : []);
+      const body = hits
+        .map((hit) => {
+          if (hit && hit.file) return `${hit.file}:${hit.line ?? "?"} — ${hit.text ?? ""}`;
+          // A context chunk: no single line, so show the span it covers rather
+          // than dumping an object the reader has to decode.
+          if (hit && hit.path) {
+            const from = hit.line ? `:${hit.line}` : "";
+            const to = hit.end ? `-${hit.end}` : "";
+            const excerpt = String(hit.text ?? "").trim().split("\n").slice(0, 3).join("\n    ");
+            return `${hit.path}${from}${to}\n    ${excerpt}`;
+          }
+          return renderValue(hit);
+        })
+        .join("\n");
+      const countNote = !Array.isArray(value) && typeof value.count === "number"
+        ? `${value.count} match(es)`
+        : "";
+      const scopeNote = !Array.isArray(value) && typeof value.filesIndexed === "number" && value.filesIndexed > 0
+        ? `searched ${value.filesIndexed} file(s)`
+        : "";
+      const limitNote = !Array.isArray(value) && value.limitReached
+        ? "the search limit was reached, so more may exist — narrow the pattern to see them"
+        : "";
+      // "No matches" is a claim about the whole folder; it is only true if the
+      // index did not stop early. Say which one this is.
+      const truncatedNote = !Array.isArray(value) && value.filesTruncated
+        ? "the folder was only partially indexed, so a file that was not indexed cannot be ruled out — name the file and read it directly"
+        : "";
+      // A file over the size cap is skipped even when the walk finished, so an
+      // empty result is not proof the pattern is absent.
+      const oversizedNote = !Array.isArray(value) && typeof value.filesSkippedTooLarge === "number" && value.filesSkippedTooLarge > 0
+        ? `${value.filesSkippedTooLarge} file(s) were too large to index and were not searched — read them directly if the match may be there`
+        : "";
+      const notes = [countNote, scopeNote, limitNote, truncatedNote, oversizedNote].filter(Boolean).join("; ");
+      return `${body}${body && notes ? "\n" : ""}${notes ? `[${notes}]` : ""}`.trim();
+    }
+    if (tool === "repo_map" && typeof value === "object" && typeof value.map === "string") {
+      const lines = [];
+      if (value.summary && typeof value.summary === "object") {
+        const summary = value.summary;
+        const langs = Array.isArray(summary.languages) && summary.languages.length
+          ? `, ${summary.languages.map((language) => `${language.language} ×${language.count}`).join(", ")}`
+          : "";
+        lines.push(`${summary.fileCount ?? "?"} file(s), ${summary.totalBytes ?? "?"} bytes${langs}`);
+      }
+      if (Array.isArray(value.entryPoints) && value.entryPoints.length) {
+        lines.push(`Entry points: ${value.entryPoints.join(", ")}`);
+      }
+      lines.push(value.map);
+      if (value.truncated) {
+        const hidden = typeof value.filesHiddenByDirectoryCap === "number" && value.filesHiddenByDirectoryCap > 0
+          ? ` ${value.filesHiddenByDirectoryCap} file(s) are hidden by the per-directory cap — read their filenames with list_directory on that folder.`
+          : "";
+        lines.push(`[repo map truncated; raise the limit or use list_directory for more.${hidden}]`);
+      }
+      return lines.join("\n");
+    }
+    if (tool === "find_symbol" && typeof value === "object") {
+      const lines = [];
+      const hasDefinitions = Array.isArray(value.definitions) && value.definitions.length > 0;
+      const hasUsages = Array.isArray(value.usages) && value.usages.length > 0;
+      if (!hasDefinitions && !hasUsages) {
+        lines.push("no matches found");
+      } else if (value.exactMatch === false) {
+        lines.push("no exact match; showing partial matches");
+      }
+      if (Array.isArray(value.definitions) && value.definitions.length) {
+        lines.push("definitions:");
+        for (const def of value.definitions) {
+          lines.push(`  ${def?.file ?? "?"}:${def?.line ?? "?"} — ${[def?.kind, def?.name, def?.signature].filter(Boolean).join(" ")}`.trimEnd());
+        }
+      }
+      if (Array.isArray(value.usages) && value.usages.length) {
+        lines.push("usages:");
+        for (const use of value.usages) lines.push(`  ${use?.file ?? "?"}:${use?.line ?? "?"} — ${use?.text ?? ""}`);
+      }
+      if (value.definitionsTruncated) lines.push("[definition list truncated; narrow the name or use search_code]");
+      if (value.usagesTruncated) lines.push("[usage list truncated; narrow the name or use search_code]");
+      // "not defined anywhere" and "defined in a file too big to index" are
+      // different answers. Never let the first be said when the second is true.
+      const oversized = typeof value.filesSkippedTooLarge === "number" ? value.filesSkippedTooLarge : 0;
+      const partialIndex = value.indexTruncated === true;
+      if ((!hasDefinitions && !hasUsages) && (oversized > 0 || partialIndex)) {
+        lines.push(`[but this is not a complete answer: ${[
+          oversized > 0 ? `${oversized} file(s) were too large to index` : "",
+          partialIndex ? "the folder walk stopped early" : "",
+        ].filter(Boolean).join(" and ")}, so the symbol may exist there. Use read_file on the file you suspect, or search_code.]`);
+      } else if (oversized > 0 || partialIndex) {
+        lines.push(`[${[
+          oversized > 0 ? `${oversized} file(s) were too large to index` : "",
+          partialIndex ? "the folder walk stopped early" : "",
+        ].filter(Boolean).join(" and ")}, so more matches may exist]`);
+      }
+      if (lines.length) return lines.join("\n");
+    }
+    if (tool === "read_outline" && typeof value === "object") {
+      const header = [value.language, value.lines ? `${value.lines} lines` : null, value.bytes ? `${value.bytes} bytes` : null].filter(Boolean).join(" — ");
+      const lines = header ? [header] : [];
+      if (Array.isArray(value.symbols) && value.symbols.length) {
+        lines.push("symbols:");
+        for (const symbol of value.symbols) {
+          const sig = symbol?.signature ? ` — ${symbol.signature}` : "";
+          lines.push(`  ${[symbol?.kind, symbol?.name].filter(Boolean).join(" ")}${symbol?.line ? ` (line ${symbol.line})` : ""}${sig}`.trimEnd());
+        }
+      }
+      if (Array.isArray(value.imports) && value.imports.length) {
+        lines.push("imports:");
+        for (const imp of value.imports) lines.push(`  ${typeof imp === "string" ? imp : renderValue(imp)}`);
+      }
+      if (value.symbolsTruncated) {
+        // "truncated" alone reads like a footnote. On a big file the shown
+        // symbols can stop at 9% of the length, so say how far the list reaches
+        // and where to pick up — otherwise the model assumes the rest is empty.
+        const reached = value.symbolsLastLine
+          ? `this list stops at line ${value.symbolsLastLine} of ${value.lines ?? "?"}`
+          : "this list stops early";
+        const resume = value.symbolsNextLine
+          ? ` The next symbol is at line ${value.symbolsNextLine}.`
+          : "";
+        const counts = value.symbolsTotal
+          ? `${value.symbolsShown ?? "?"} of ${value.symbolsTotal} symbol(s)`
+          : "not every symbol";
+        lines.push(`[${counts} shown — ${reached}.${resume} Do not assume the file ends there: use find_symbol for a name, or read_file for the lines you need.]`);
+      }
+      if (value.importsTruncated) lines.push("[import list truncated]");
+      if (lines.length) return lines.join("\n");
+    }
+    if (tool === "write_file" && typeof value === "object") {
+      if (value.saved) {
+        const lines = value.lines != null ? `, ${value.lines} line${value.lines === 1 ? "" : "s"}` : "";
+        const mtime = value.modifiedAt ? `, modified ${value.modifiedAt}` : "";
+        return `saved ${value.filePath ?? ""} (${value.bytes ?? "?"} bytes${lines}${mtime})`.trim();
+      }
+      if (value.message) return value.message;
+    }
+    if ((tool === "apply_patch" || tool === "create_file") && typeof value === "object") {
+      if (value.changed === false && value.message) return value.message;
+      if (value.saved) {
+        const lines = (value.linesBefore != null && value.linesAfter != null)
+          ? `, ${value.linesBefore} -> ${value.linesAfter} lines`
+          : "";
+        const mtime = value.modifiedAt ? `, modified ${value.modifiedAt}` : "";
+        return `${value.created ? "created" : "patched"} ${value.path ?? ""} (${value.applied?.length ?? 0} edit(s), ${value.bytes ?? "?"} bytes${lines}${mtime})`.trim();
+      }
+    }
+    if ((tool === "run_check" || tool === "terminal") && typeof value === "object") {
+      let status;
+      let note = "";
+      if (value.timedOut) {
+        status = "timed out";
+        note = ` [killed after ${value.durationMs ?? "?"}ms; the output below is what was printed before the kill]`;
+        if (value.hint) note += `\n${value.hint}`;
+      } else if (value.signal) {
+        status = `killed by ${value.signal}`;
+        note = value.durationMs != null ? ` (after ${value.durationMs}ms)` : "";
+      } else {
+        status = tool === "run_check"
+          ? (value.passed ? "passed" : `exit ${value.exitCode ?? "?"}`)
+          : `exit ${value.exitCode ?? "?"}`;
+        note = value.durationMs != null ? ` (${value.durationMs}ms)` : "";
+      }
+      const output = typeof value.output === "string" ? value.output : "";
+      const failures = Array.isArray(value.failureSignals) && value.failureSignals.length
+        ? `failures:\n${value.failureSignals.map((signal) => `  ${signal}`).join("\n")}`
+        : "";
+      const command = typeof value.command === "string" && value.command ? `${value.command}: ` : "";
+      const truncatedNote = value.truncated ? "\n[output truncated by the server; re-run with narrower output for the rest]" : "";
+      return `${command}${status}${note}${failures ? `\n${failures}` : ""}${output ? `\n${output}` : ""}${truncatedNote}`;
+    }
+    return renderValue(value);
+  };
+  return (Array.isArray(results) ? results : [])
+    .map((r) => {
+      const target = r.target || r.path || r.command || r.commandId || "";
+      const head = `- ${r.tool}${target ? ` (${target})` : ""}: ${r.ok ? "ok" : "failed"}`;
+      if (!r.ok) return `${head} — ${r.error || "no detail"}`;
+      if (r.tool === "update_tasks") return `${head} — ${r.tasks ?? 0} task(s) updated`;
+      const detail = renderToolDetail(r.tool, r.result).trim();
+      if (!detail) return head;
+      if (detail.length <= perResultCap) return `${head}\n${detail}`;
+      const kept = detail.slice(0, perResultCap);
+      // What the model loses here decides what it does next. A clipped
+      // read_file is a *prefix of a real file*: a model that then writes the
+      // content back — the obvious "edit this file" move — replaces 300 lines
+      // with the 60 it could see. So the note says what was dropped and forbids
+      // the rewrite, rather than only reporting a character count.
+      const lossy = !r.ok ? null
+        : r.tool === "read_file" || r.tool === "review_diff" ? `this is a prefix of ${r.target || "the file"}, not the whole file — the rest was cut from this message. Do NOT write this text back, or the parts you cannot see will be lost. Use apply_patch with an exact anchor, or read_outline first and then read the lines you need.`
+        : null;
+      const note = lossy
+        ? `\n[... ${detail.length - perResultCap} more characters were cut from the end of this result — ${lossy}]`
+        : `\n[... output truncated, ${detail.length - perResultCap} more characters ...]`;
+      return `${head}\n${kept}${note}`;
+    })
+    .join("\n\n");
+}
+
+/**
+ * Cap a formatted tool-result string to a character budget. A raw slice can
+ * cut a block mid-output, leaving a dangling `- tool: ok` the reader mistakes
+ * for the end. Instead, cut at the last block boundary and append a clear
+ * truncation note so the model and the user both know more followed.
+ */
+function capChatToolResults(text, maxChars) {
+  const note = "\n[... more tool results truncated to stay within the message limit ...]";
+  if (typeof text !== "string" || text.length <= maxChars) return text;
+  const room = Math.max(0, maxChars - note.length);
+  const head = text.slice(0, room);
+  const cut = head.lastIndexOf("\n");
+  return `${cut > 0 ? head.slice(0, cut) : head}${note}`;
 }
 
 function ChatThinkingSection({ reasoning, timeElapsed, isComplete }) {
@@ -916,6 +1336,9 @@ function TextChat({
   const completedDownloadRef = useRef("");
   const loadingModelRef = useRef(null);
   const chatMessagesRef = useRef(null);
+  // The modification time of each file the agent has read, keyed by path, so a
+  // later write can say "only if it is still this version" (see executeChatFolderActions).
+  const readStateRef = useRef(new Map());
 
   const jumpToLatest = useCallback(() => {
     const container = chatMessagesRef.current;
@@ -2342,6 +2765,15 @@ function TextChat({
       const base = chatFolder
         ? { root, projectId: `chat:${chatScope}`, grantId: chatFolder.grantId }
         : { root, projectId: activeProject?.id, grantId: activeProject?.folderGrants?.[root] };
+      if (action.argumentError) {
+        results.push({
+          index,
+          tool,
+          ok: false,
+          error: `The arguments for this call could not be read (${action.argumentError}). Send one JSON object with the tool's parameters.`,
+        });
+        continue;
+      }
       if (!root) {
         results.push({ index, tool, ok: false, error: "No granted Source Folder is attached to this Work project." });
         continue;
@@ -2368,6 +2800,10 @@ function TextChat({
       const runsCommand = tool === "run_check";
       if (denied.has(index)) {
         results.push({ index, tool, ok: false, error: "User denied this action." });
+        continue;
+      }
+      if (isBlankWrite(tool, action)) {
+        results.push({ index, tool, ok: false, path: action.path || "", error: BLANK_WRITE_REFUSAL });
         continue;
       }
       const endpoint = chatFolder
@@ -2432,17 +2868,54 @@ function TextChat({
   // Same action protocol as Work Mode, but every call is pinned to the folder
   // the user approved — and the tool set is scoped so nothing can leave that
   // folder. Reads run freely; terminal, checks and edits ask before they run.
+  //
+  // `readState` remembers the modification time of every file the model has
+  // actually seen in this conversation. A later write or patch then carries
+  // `expectedModifiedAt`, so the server refuses it if the file changed in
+  // between — which is what stops a model from writing back text it read
+  // several rounds ago, now that the round-budget allows the file to move on
+  // underneath it. The server already enforced this; nothing sent the value.
+  const readState = readStateRef.current;
   const executeChatFolderActions = async (actions) => {
     const folder = chatFolders.find((entry) => entry.canWrite) || chatFolders[0];
     if (!folder) {
-      return JSON.stringify({ workToolResults: [{ tool: "write_file", ok: false, error: "No approved folder is attached to this chat." }] });
+      return capChatToolResults(formatChatToolResults([{ tool: "write_file", ok: false, error: "No approved folder is attached to this chat." }]), MAX_WORK_TOOL_RESULT_CHARS);
     }
+    // A call may name the folder it means. The prompt lists every approved
+    // folder's files, so with two attached the model can be looking at one and
+    // have its call land in the other: both can hold `src/index.js`, and the
+    // old code silently picked the first writable one. If the model names a
+    // folder, honour it; if it names none and there is more than one, say so
+    // rather than guess.
+    const folderFor = (action) => {
+      const named = String(action?.folder ?? action?.root ?? "").trim();
+      if (!named) return null;
+      return chatFolders.find((entry) => entry.root === named) || null;
+    };
     const results = [];
-    const base = { conversationId: chatScope, root: folder.root, grantId: folder.grantId };
+    const versionKey = (rootValue, value) => `${rootValue}\u0000${value}`;
     for (const [index, rawAction] of actions.entries()) {
       const action = rawAction && typeof rawAction === "object" ? rawAction : {};
       const tool = String(action.tool || "");
       const filePath = String(action.path || "");
+      const chosen = chatFolders.length > 1 ? folderFor(action) : folder;
+      if (chatFolders.length > 1 && !chosen) {
+        // Distinguish "you named a folder that is not attached" from "you named
+        // none" — the first is a typo to correct, the second is a missing field.
+        const namedValue = String(action.folder ?? action.root ?? "").trim();
+        results.push({
+          index,
+          tool,
+          ok: false,
+          path: filePath,
+          error: namedValue
+            ? `"${namedValue}" is not an attached folder. Use one of ${chatFolders.map((entry) => entry.root).join(", ")}.`
+            : `${chatFolders.length} folders are attached, so this call has to say which one it means. Add "folder": to the call — one of ${chatFolders.map((entry) => entry.root).join(", ")}.`,
+        });
+        continue;
+      }
+      const activeFolder = chosen || folder;
+      const base = { conversationId: chatScope, root: activeFolder.root, grantId: activeFolder.grantId };
       // The plan is kept in the UI, not round-tripped through the model's
       // context: the agent posts it once and then only sends what changed.
       if (tool === "update_tasks") {
@@ -2456,6 +2929,18 @@ function TextChat({
         results.push({ index, tool, ok: true, tasks: normalised.length });
         continue;
       }
+      // A call whose arguments could not be parsed is not a call that omitted
+      // every field. Say which one it is, or the model "fixes" a path it had
+      // already supplied and retries into the same wall.
+      if (action.argumentError) {
+        results.push({
+          index,
+          tool,
+          ok: false,
+          error: `The arguments for this call could not be read (${action.argumentError}). Send one JSON object with the tool's parameters, for example {"path":"relative/file.js"}.`,
+        });
+        continue;
+      }
       if (!["list_directory", "read_file", "write_file", "apply_patch", "create_file", "search_code", "repo_map", "find_symbol", "read_outline", "run_check", "terminal", "review_diff"].includes(tool)) {
         results.push({ index, tool, ok: false, error: `The "${tool}" tool is not available in chat.` });
         continue;
@@ -2464,13 +2949,17 @@ function TextChat({
       // change the folder — so they need a folder approved for editing. Reads
       // never prompt and never need it.
       const needsApproval = tool === "terminal" || tool === "run_check" || tool === "apply_patch" || tool === "create_file" || tool === "write_file";
-      if (needsApproval && !folder.canWrite) {
+      if (needsApproval && !activeFolder.canWrite) {
         results.push({ index, tool, ok: false, error: "This folder was approved as read-only. Attach it again and allow editing to change files." });
         continue;
       }
       // Path-based tools need a path relative to the approved folder.
-      if (!["terminal", "run_check", "search_code", "repo_map", "find_symbol"].includes(tool) && !filePath) {
+      if (!["terminal", "run_check", "search_code", "repo_map", "find_symbol", "list_directory"].includes(tool) && !filePath) {
         results.push({ index, tool, ok: false, error: "A path relative to the approved folder is required." });
+        continue;
+      }
+      if (isBlankWrite(tool, action)) {
+        results.push({ index, tool, ok: false, path: filePath, error: BLANK_WRITE_REFUSAL });
         continue;
       }
       if (needsApproval && tool !== "terminal") {
@@ -2479,11 +2968,11 @@ function TextChat({
         else if (tool === "apply_patch" || tool === "create_file") preview = `${filePath}${Array.isArray(action.edits) && action.edits.length ? ` (${action.edits.length} edit)` : ""}`;
         else if (tool === "write_file") {
           const content = String(action.content ?? "");
-          const existing = (folder.files || []).includes(filePath);
+          const existing = (activeFolder.files || []).includes(filePath);
           preview = `${existing ? "edit" : "create"} ${filePath} (${content.length.toLocaleString()} characters)`;
         }
         const approved = window.confirm(
-          `Allow LUKE AI to ${tool === "run_check" ? "run this check" : "make this change"}?\n\nFolder: ${folder.root}\n${preview ? `\n${preview}\n` : ""}\nNothing outside the approved folder can be touched.`
+          `Allow LUKE AI to ${tool === "run_check" ? "run this check" : "make this change"}?\n\nFolder: ${activeFolder.root}\n${preview ? `\n${preview}\n` : ""}\n${chatEditRiskLine(tool)}\nNothing outside the approved folder can be touched.`
         );
         if (!approved) {
           results.push({ index, tool, ok: false, path: filePath, error: "User denied this action." });
@@ -2510,9 +2999,9 @@ function TextChat({
         if (tool === "search_code") return { ...base, query: String(action.pattern || action.query || ""), limit: Math.max(1, Math.min(8, Number(action.limit) || 5)), refresh: true };
         if (tool === "repo_map") return { ...base, limit: Number(action.limit) || 0 };
         if (tool === "find_symbol") return { ...base, name: String(action.name || action.symbol || ""), limit: Number(action.limit) || 20 };
-        if (tool === "apply_patch") return { ...base, path: filePath, edits: Array.isArray(action.edits) ? action.edits : [] };
+        if (tool === "apply_patch") return { ...base, path: filePath, edits: Array.isArray(action.edits) ? action.edits : [], expectedModifiedAt: readState.get(versionKey(activeFolder.root, filePath)) };
         if (tool === "create_file") return { ...base, path: filePath, create: true, edits: [{ op: "set", content: String(action.content ?? "") }] };
-        if (tool === "write_file") return { ...base, path: filePath, content: String(action.content ?? ""), approvalGranted: true };
+        if (tool === "write_file") return { ...base, path: filePath, content: String(action.content ?? ""), approvalGranted: true, expectedModifiedAt: readState.get(versionKey(activeFolder.root, filePath)) };
         return { ...base, path: filePath };
       })();
       try {
@@ -2527,7 +3016,7 @@ function TextChat({
         let data = await response.json();
         if (tool === "terminal" && response.status === 403 && data.requiresApproval) {
           const approved = window.confirm(
-            `Allow LUKE AI to run this command?\n\n${String(data.preview?.command || action.command || "")}\n\nFolder: ${folder.root}\n\nNothing outside the approved folder can be touched.`
+            `Allow LUKE AI to run this command?\n\n${String(data.preview?.command || action.command || "")}\n\nFolder: ${activeFolder.root}\n\n${chatEditRiskLine(tool)}\nNothing outside the approved folder can be touched.`
           );
           if (!approved) {
             results.push({ index, tool, ok: false, command: action.command, error: "User denied this command." });
@@ -2541,12 +3030,42 @@ function TextChat({
           data = await response.json();
         }
         if (!response.ok) throw new Error(data.error || `${tool} failed.`);
-        results.push({ index, tool, ok: true, path: filePath, command: action.command, result: data.directory || data.file || data.result });
+        const resultTarget = tool === "terminal" ? action.command
+          : tool === "run_check" ? action.commandId
+          : tool === "search_code" ? (action.pattern || action.query)
+          : tool === "find_symbol" ? (action.name || action.symbol)
+          : filePath;
+        // The chat search endpoint returns ranked context chunks in `results`
+        // and the literal `file:line` hits in `matches`. Show the hits: a
+        // scored 1400-character chunk is not an answer to "where is this".
+        // `results` stays the fallback for any endpoint that only has chunks.
+        if ((tool === "read_file" || tool === "review_diff") && data.file?.modifiedAt) {
+          readState.set(versionKey(activeFolder.root, filePath), data.file.modifiedAt);
+        }
+        if ((tool === "write_file" || tool === "apply_patch" || tool === "create_file")) {
+          // The write just moved the version on; keep the new one so a second
+          // edit in the same round is checked against what we wrote, not what
+          // we read before it.
+          const nextModified = data.result?.modifiedAt;
+          if (nextModified) readState.set(versionKey(activeFolder.root, filePath), nextModified);
+          else readState.delete(versionKey(activeFolder.root, filePath));
+        }
+        const resultValue = tool === "search_code"
+          ? {
+            hits: Array.isArray(data.matches) ? data.matches : data.results,
+            count: data.count,
+            limitReached: data.limitReached,
+            filesIndexed: data.filesIndexed,
+            filesTruncated: data.filesTruncated === true,
+            filesSkippedTooLarge: data.filesSkippedTooLarge ?? 0,
+          }
+          : (data.directory || data.file || data.results || data.result);
+        results.push({ index, tool, ok: true, path: filePath, command: action.command, target: String(resultTarget || ""), result: resultValue });
       } catch (error) {
         results.push({ index, tool, ok: false, path: filePath, error: error instanceof Error ? error.message : String(error) });
       }
     }
-    return JSON.stringify({ workToolResults: results }, null, 2).slice(0, MAX_WORK_TOOL_RESULT_CHARS);
+    return capChatToolResults(formatChatToolResults(results), MAX_WORK_TOOL_RESULT_CHARS);
   };
 
   const sendMessage = async (queuedItem = null, fromQueue = false) => {
@@ -2740,7 +3259,7 @@ function TextChat({
       : text;
     const displayText = text || (imageAttachments.length > 0 ? "Describe what is visible in the image." : "");
     const folderSummary = chatFolders.length
-      ? `[Using ${chatFolders.length} approved folder${chatFolders.length > 1 ? "s" : ""}: ${chatFolders.map((folder) => `${folder.root}${folder.canWrite ? " (editable)" : " (read-only)"}`).join(", ")}]`
+      ? `[Using ${chatFolders.length} approved folder${chatFolders.length > 1 ? "s" : ""}: ${chatFolders.map((folder) => `${folder.root}${folder.canWrite ? " (editable)" : " (read-only)"}`).join(", ")}.${chatFolders.length > 1 ? ` More than one folder is attached, so every tool call must say which one it means by adding "folder": "<one of those roots>". A call without it is refused — the same relative path can exist in both.` : ""}]`
       : "";
     // ── Keep the system prompt byte-stable ────────────────────────────────
     // llama.cpp runs with --cache-prompt, so a request whose beginning is
@@ -2771,12 +3290,14 @@ function TextChat({
     }
     const volatileContext = [
       visionInstruction,
-      assistantMode === "work"
+      (assistantMode === "work" || chatFolders.length > 0)
         ? [
-            checkCommands.length
-              ? `Verification commands available in this project: ${checkCommands.map((entry) => `${entry.id} (${entry.label})`).join(", ")}.`
-              : "No test, lint or build command was detected in this project, so say so instead of inventing one.",
-            `This autonomous Work run is on tool round ${agentRound} of ${MAX_WORK_AGENT_ROUNDS}. Do not request more tools after the final round.`,
+            assistantMode === "work"
+              ? (checkCommands.length
+                  ? `Verification commands available in this project: ${checkCommands.map((entry) => `${entry.id} (${entry.label})`).join(", ")}.`
+                  : "No test, lint or build command was detected in this project, so say so instead of inventing one.")
+              : "",
+            `This run is on tool round ${agentRound} of ${MAX_WORK_AGENT_ROUNDS}. Do not request more tools after the final round.`,
             workTasks.length
               ? "Your current plan (keep it up to date with update_tasks):" + "\n" + workTasks.map((task) => `- [${task.status}] ${task.text}`).join("\n")
               : (agentRound === 0 ? "Post your plan with update_tasks before you start editing." : ""),
@@ -3265,7 +3786,7 @@ function TextChat({
           id: `work_agent_${Date.now()}_${agentRound + 1}`,
           text: assistantMode === "work"
             ? `[Work tools called: ${callSummary}]\n[Automatic Work tool results — continue the task without asking me to copy or paste anything.]\n${toolResults}`
-            : `[Folder tools called: ${callSummary}]\n[Approved folder tool results — carry on and finish the task. Only files inside the approved folder can be touched.]\n${toolResults}`,
+            : `[Folder tools called: ${callSummary}]\n[Approved folder tool results — read each result and continue toward the task. A result marked "failed" means that call did not run or was refused: do not repeat the exact same call; adjust your approach, or tell the user what blocked it. If a write says the file was modified by another writer, the file changed since you read it: read it again before writing, then send the current content. Only files inside the approved folder can be touched.]\n${toolResults}`,
           attachments: [],
           baseMessages: finalMessages,
           preserveComposer: true,
