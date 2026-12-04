@@ -7,7 +7,7 @@
 | **branch** | `main` — `ec7168a` (PR #171 merge) |
 | **version** | `1.0.0-beta.16` |
 | **ทดสอบ** | `bash validate.sh` → **233 passed · 0 failed · 0 blocked · 1 skipped** (309 s, มี `app/dist` และ `imageio-ffmpeg`) |
-| **ค้าง** | PR #39 (research/reference) และ #40 (FB token) — เปิดมาตั้งแต่ ต.ค. ยังไม่ได้ตัดสินใจ |
+| **ค้าง** | PR #40 — **ปิดแล้ว (2026-12-04)** งานอยู่บน `main` แล้วและใหม่กว่า · PR #39 — **ยังเปิด แต่ตัดสินแล้วว่า merge ทั้งก้อนไม่ได้** (ดูหัวข้อถัดไป) |
 
 ## ที่อยู่ของแต่ละที่ — จำให้ขึ้นใจ (ผู้ใช้สั่งย้ำ 2026-12-04)
 
@@ -20,6 +20,44 @@
 | **GitHub** (แหล่งความจริงร่วม) | `tarnatphon/LUKE-AI-STUDIO-Enterprise` | `main` | merge PR แล้ว |
 
 **เขียนสะกดแบบนี้เท่านั้น: `/Volumes/AI`** (ตัว V ใหญ่, AI ใหญ่) — macOS ไม่สนตัวพิมพ์ก็จริง แต่ผู้ใช้ต้องก๊อปปี้ไปแปะได้ตรง ๆ · ก่อน 2026-12-04 ไฟล์ในโปรเจกต์เขียนปนกัน **สามแบบ** (`/Volumes/AI` 17 ไฟล์ · `/Volumes/ai` 8 · `/volumes/ai` 6) → รวมเป็น `/Volumes/AI` ทั้งหมดแล้ว (24 ไฟล์ ไม่เหลือแบบอื่น) · **ที่เก็บของจริงอยู่บน external drive ชื่อ `AI`** ถ้าไม่เจอ `/Volumes/AI` แปลว่าดิสก์ยังไม่ถูก mount — เสียบ/เปิดดิสก์ก่อน อย่าแก้ path
+
+## PR #39 / #40 — สอง PR ที่ค้างมาตั้งแต่ ต.ค. (ตัดสินแล้ว 2026-12-04)
+
+ทั้งสองแตกจากประวัติที่ไม่ต่อกับ `main` วันนี้ (`git merge-tree` ตอบ *refusing to
+merge unrelated histories*) — **merge ทั้งก้อนไม่ได้** ทางเดียวคือเทียบเนื้อหาแล้ว
+พาของที่ยังไม่มีขึ้นมาใหม่
+
+**PR #40 (FB page token) — ปิดแล้ว ไม่มีอะไรหาย.** ไฟล์ทั้งสองมีอยู่บน `main`
+แล้ว: `scripts/social-agency-fb-token.cjs` บน `main` **ใหม่กว่า** ของ PR (อ่าน
+`is_valid`/`profile_id` ตามชื่อฟิลด์ที่ Meta เปลี่ยน + export `promptHidden`/`ask`
+ให้ตัวช่วย LinkedIn ใช้ร่วม) และ `test-social-agency-fb-token.cjs`
+**เหมือนกันทุกไบต์** (16 checks ผ่าน) · ของใน PR ไม่มีอะไรที่ `main` ขาด
+
+**PR #39 (Phase A1–A6: reference image + แนะนำค่า sampling) — อย่า merge ทั้งก้อน.**
+หัวใจของมันคือ `image-recipes.mjs` = ตาราง steps/CFG ต่อ family ซึ่ง **ขัดกับแหล่ง
+ความจริงที่ตามมาทีหลัง** (`scripts/server/image-quality.cjs`, PR #141) และ
+frontend import ไฟล์นั้นตรง ๆ อยู่แล้ว (`api.js:12`) พร้อม re-export
+`detectModelFamily` · ถ้า merge ตามมา จะมีคำแนะนำสองชุดที่ตอบไม่ตรงกัน:
+
+| family | `image-quality.cjs` (ใช้จริงบน `main`) | `image-recipes.mjs` (PR #39) |
+|---|---|---|
+| sd15 | 25 steps / CFG 6.5 | 28 / 7 |
+| sdxl | 28 / 5 | 26 / 6 |
+| sdxl-lightning | 6 / 2 | 6 / **1.5** |
+| flux | **4** / 1 | **20** / 1 |
+| lcm | 6 / 1.5 | 6 / 1.5 |
+
+แถว `flux` คืออันตรายที่สุด: FLUX Schnell ถูก destill มาให้ใช้ ~4 steps — 20 steps
+คือภาพไหม้และรอ 5 เท่า · และ `test-image-recipes.mjs` ของ PR จะ *ยืนยัน* ตัวเลขที่ผิด
+เพราะมัน pin ค่าจากตารางของตัวเอง
+
+**ของที่ยังมีค่าอยู่ใน PR #39** (รันแล้วบน `main` วันนี้): `reference-router.mjs`
+**42/46 ผ่าน** (4 ที่ตกเป็น assertion ว่า `Generator.jsx` ต่อสายแล้ว ซึ่งยังไม่ได้ต่อ)
+และ `reference-storage.mjs` **35/35 ผ่าน** — เป็น `planReferenceFit` /
+`planReferenceRoute` ที่เป็น pure function พร้อมใช้ · ถ้าจะทำต่อ ให้ยก **สองไฟล์นี้ +
+เทสต์ของมัน** ขึ้นมา แล้วต่อสายใน `Generator.jsx` แยก พร้อมเปลี่ยน `planReferenceRoute`
+ให้เรียก `detectModelFamily()` จาก `image-quality.cjs` แทนตารางของตัวเอง · **ห้ามยก
+`image-recipes.mjs` มา**
 
 **คำสั่งเดียวที่ต้องจำ (Mac ที่ `/Volumes/AI`) — ต้องเป็นบรรทัดเดียวที่ก๊อปปี้แปะได้ทันที:**
 
