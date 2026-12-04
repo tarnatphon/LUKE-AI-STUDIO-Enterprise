@@ -131,6 +131,11 @@ const formatLoadDuration = (ms) => {
 };
 
 const MAX_WORK_TOOL_RESULT_CHARS = 24000;
+// The per-result budget for rendered tool output (see formatChatToolResults).
+// A directory listing is cut to leave room for its own count line and the note
+// that says how much of it the model cannot see.
+const TOOL_RESULT_CHAR_BUDGET = 4000;
+const DIR_LISTING_RENDER_BUDGET = TOOL_RESULT_CHAR_BUDGET - 400;
 /**
  * How many times a cut-off answer is carried on automatically. Two means an
  * answer can grow to three times the token cap before it stops and asks —
@@ -479,7 +484,7 @@ function summariseCalls(actions) {
  * rather than a JSON dump.
  */
 function formatChatToolResults(results) {
-  const perResultCap = 4000;
+  const perResultCap = TOOL_RESULT_CHAR_BUDGET;
   const renderValue = (value) => {
     if (value == null) return "";
     if (typeof value === "string") return value;
@@ -514,13 +519,23 @@ ${value.content}${note}`;
     if (tool === "list_directory" && typeof value === "object" && Array.isArray(value.entries)) {
       const dirs = value.entries.filter((entry) => entry && entry.isDirectory).length;
       const count = `${value.entries.length} entr${value.entries.length === 1 ? "y" : "ies"}${dirs ? ` (${dirs} director${dirs === 1 ? "y" : "ies"})` : ""}`;
-      return `${count}
-${value.entries
+      const listing = value.entries
         .map((entry) => {
           const label = entry?.path ?? entry?.name ?? String(entry);
           return entry && entry.isDirectory ? `${label}/` : label;
         })
-        .join("\n")}`;
+        .join("\n");
+      // A big folder is cut at the per-result budget, and the page note only
+      // reports characters. Say the listing is incomplete and name how much, or
+      // "800 entries" reads as "800 entries you can see", and a file that is not
+      // in the visible part looks like it does not exist.
+      const shownChars = count.length + 1 + listing.length;
+      if (shownChars <= DIR_LISTING_RENDER_BUDGET) return `${count}\n${listing}`;
+      let kept = listing.slice(0, DIR_LISTING_RENDER_BUDGET - count.length - 120);
+      kept = kept.slice(0, kept.lastIndexOf("\n") + 1 || kept.length).trimEnd();
+      const shown = kept ? kept.split("\n").length : 0;
+      const left = value.entries.length - shown;
+      return `${count}\n${kept}\n[only the first ${shown} of ${value.entries.length} entries are shown — ${left} more were cut for length. List a subfolder, or read a file by name.]`;
     }
     if (tool === "search_code" && typeof value === "object") {
       const hits = Array.isArray(value) ? value : (Array.isArray(value.hits) ? value.hits : []);

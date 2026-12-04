@@ -489,6 +489,63 @@ function section(title) {
     /if \(tool === "repo_map"\) return \{ \.\.\.base, limit: Number\(action\.limit\) \|\| 0 \};/.test(chatsExec),
   );
 
+  section("a long directory listing says how much of it was cut");
+
+  // A folder with hundreds of entries renders past the per-result budget and is
+  // clipped. The count line still said "800 entries" and the page note only
+  // reported characters, so the model could not tell that 659 of them were
+  // missing — a file absent from the visible part looked like it did not exist.
+  const listSrc = fs.readFileSync(chatPath, "utf8");
+  check(
+    "the listing budget is tied to the per-result budget, not a magic number",
+    /const TOOL_RESULT_CHAR_BUDGET = 4000;/.test(listSrc)
+      && /const DIR_LISTING_RENDER_BUDGET = TOOL_RESULT_CHAR_BUDGET/.test(listSrc),
+  );
+
+  // And the real server returns a predictable order, so "the first N" is the
+  // same N files every time rather than whatever the filesystem happened to say.
+  const sortRoot = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "chat-sort-"));
+  for (const name of ["zebra.js", "Apple.js", "node10.js", "node9.js", "beta.js"]) {
+    fs.writeFileSync(path.join(sortRoot, name), "x");
+  }
+  fs.mkdirSync(path.join(sortRoot, "src"));
+  fs.mkdirSync(path.join(sortRoot, "assets"));
+  const sortedListing = await require(fileManagerPath).listWorkDirectory({ root: sortRoot, directoryPath: "" });
+  const order = sortedListing.entries.map((entry) => `${entry.isDirectory ? "d:" : "f:"}${entry.name}`);
+  check(
+    "a listing puts directories first, then names case-insensitively",
+    JSON.stringify(order) === JSON.stringify(["d:assets", "d:src", "f:Apple.js", "f:beta.js", "f:node9.js", "f:node10.js", "f:zebra.js"]),
+    JSON.stringify(order),
+  );
+  const repeatListing = await require(fileManagerPath).listWorkDirectory({ root: sortRoot, directoryPath: "" });
+  check(
+    "the listing order is stable across calls",
+    JSON.stringify(repeatListing.entries) === JSON.stringify(sortedListing.entries),
+  );
+  fs.rmSync(sortRoot, { recursive: true, force: true });
+
+  // Render both a small and an oversized listing through the real formatter.
+  const listFmtPath = path.join(require("node:os").tmpdir(), `chat-list-fmt-${process.pid}.mjs`);
+  const lStart = listSrc.indexOf("function formatChatToolResults(results) {");
+  const lEnd = listSrc.indexOf("function capChatToolResults(text, maxChars) {");
+  fs.writeFileSync(listFmtPath, `const TOOL_RESULT_CHAR_BUDGET = 4000;\nconst DIR_LISTING_RENDER_BUDGET = TOOL_RESULT_CHAR_BUDGET - 400;\n${listSrc.slice(lStart, lEnd)}\nexport { formatChatToolResults };\n`);
+  const { formatChatToolResults: fmtList } = await import(`file://${listFmtPath}`);
+  fs.rmSync(listFmtPath, { force: true });
+  const manyEntries = [];
+  for (let index = 0; index < 800; index += 1) manyEntries.push({ name: `file_${index}.js`, path: `file_${index}.js`, isDirectory: false });
+  const bigListing = fmtList([{ tool: "list_directory", ok: true, target: ".", result: { path: "", entries: manyEntries } }]);
+  check(
+    "an oversized listing says how many entries are shown and how many are not",
+    /only the first \d+ of 800 entries are shown/.test(bigListing) && /more were cut for length/.test(bigListing),
+  );
+  check(
+    "an oversized listing fits inside the per-result budget",
+    bigListing.length <= 4000,
+    `${bigListing.length} chars`,
+  );
+  const smallListing = fmtList([{ tool: "list_directory", ok: true, target: ".", result: { path: "", entries: [{ name: "a.js", path: "a.js", isDirectory: false }] } }]);
+  check("a listing that fits carries no cut note", !/only the first/.test(smallListing));
+
   section("two attached folders: a call must say which one it means");
 
   // The prompt lists every attached folder's files, but the executor pinned
@@ -611,7 +668,7 @@ function section(title) {
   const fEnd = fmtSrc.indexOf("function capChatToolResults(text, maxChars) {");
   check("TextChat has the result formatter", fStart !== -1 && fEnd > fStart);
   const fmtPath = path.join(require("node:os").tmpdir(), `chat-fmt-${process.pid}.mjs`);
-  fs.writeFileSync(fmtPath, `${fmtSrc.slice(fStart, fEnd)}\nexport { formatChatToolResults };\n`);
+  fs.writeFileSync(fmtPath, `const TOOL_RESULT_CHAR_BUDGET = 4000;\nconst DIR_LISTING_RENDER_BUDGET = TOOL_RESULT_CHAR_BUDGET - 400;\n${fmtSrc.slice(fStart, fEnd)}\nexport { formatChatToolResults };\n`);
   const { formatChatToolResults } = await import(`file://${fmtPath}`);
   fs.rmSync(fmtPath, { force: true });
 

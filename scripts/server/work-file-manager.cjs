@@ -46,11 +46,18 @@ async function listWorkDirectory(options = {}) {
   const stat = await fsp.stat(realTarget);
   if (!stat.isDirectory()) throw createStatusError("Not a directory", 400);
   const dirents = await fsp.readdir(realTarget, { withFileTypes: true });
-  const entries = dirents.map((d) => ({
-    name: d.name,
-    path: filePath ? path.join(filePath, d.name).replace(/\\/g, "/") : d.name,
-    isDirectory: d.isDirectory()
-  }));
+  // Filesystem order is arbitrary, and a listing that gets cut for length is
+  // only useful if what survives is predictable: otherwise "the first N shown"
+  // is a different N files on every call, and a file can hide from the agent by
+  // luck. Directories first, then names, the way a file browser reads.
+  const entries = dirents
+    .map((d) => ({
+      name: d.name,
+      path: filePath ? path.join(filePath, d.name).replace(/\\/g, "/") : d.name,
+      isDirectory: d.isDirectory()
+    }))
+    .sort((a, b) => (Number(b.isDirectory) - Number(a.isDirectory))
+      || a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }));
   return { path: filePath, entries };
 }
 
