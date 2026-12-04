@@ -59,6 +59,65 @@ const GalleryItem = memo(({ img, idx, isSelected, onClick }) => {
   );
 });
 
+/**
+ * What to tell the user to try, given what actually failed.
+ *
+ * The panel used to print one hint for every error: "try lowering the
+ * resolution". That is reasonable for an out-of-memory failure and actively
+ * misleading for an HTTP 405, which means the request reached something that
+ * does not accept that method on that path — no resolution will fix it.
+ *
+ * Returns null when there is nothing honest to suggest.
+ */
+export function generationHint(message) {
+  const text = String(message || "");
+  const status = text.match(/HTTP (\d{3})/);
+  const code = status ? Number(status[1]) : null;
+
+  if (code === 405 || code === 501) {
+    return (
+      <>
+        This is not a size problem. <strong>{code}</strong> means the request reached a server, but not
+        one that serves image endpoints — the image backend is not running on the port the app is
+        using. Open Model Manager and start the image backend, then generate again.
+      </>
+    );
+  }
+  if (code === 502 || code === 503 || code === 504) {
+    return (
+      <>
+        The image backend is not answering. Start it from <strong>Model Manager</strong>, or check the
+        terminal for a backend error, then generate again.
+      </>
+    );
+  }
+  if (code === 404) {
+    return (
+      <>
+        The server has no image endpoint at that address. Restart the backend from{" "}
+        <strong>Model Manager</strong> so the app reloads it at the right port.
+      </>
+    );
+  }
+  if (/out of memory|OOM|allocation|CUDA error|failed to allocate/i.test(text)) {
+    return (
+      <>
+        The backend ran out of memory. Try a smaller size in <strong>Image Constraints</strong> (e.g.
+        512x512), a lighter model, or close other applications.
+      </>
+    );
+  }
+  if (/invalid|unsupported|not supported|must be/i.test(text)) {
+    return (
+      <>
+        The backend rejected one of the settings. Check <strong>Image Constraints</strong> and the
+        quality panel, and try a preset the loaded model supports.
+      </>
+    );
+  }
+  return null;
+}
+
 function Generator({
   prompt,
   setPrompt,
@@ -1429,8 +1488,12 @@ function Generator({
                 <p style={{ margin: 0, fontSize: "0.95rem", opacity: 0.9, maxWidth: "320px", lineHeight: "1.4" }}>
                   {errorMsg}
                 </p>
-                <div style={{ marginTop: "8px", fontSize: "0.85rem", opacity: 0.8, color: "var(--md-sys-color-on-surface-variant)" }}>
-                  Hint: Try lowering the resolution in the <strong>Image Constraints</strong> settings (e.g., to 512x512).
+                <div style={{ marginTop: "8px", fontSize: "0.85rem", opacity: 0.8, color: "var(--md-sys-color-on-surface-variant)", maxWidth: "340px", lineHeight: "1.4" }}>
+                  {/* One hint for every failure used to say "lower the
+                      resolution" even when the server answered 405 Method Not
+                      Allowed — advice that cannot help, pointing at a setting
+                      that is not the problem. The hint follows the error now. */}
+                  {generationHint(errorMsg)}
                 </div>
               </div>
             ) : (

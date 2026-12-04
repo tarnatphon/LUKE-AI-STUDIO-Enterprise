@@ -5641,7 +5641,14 @@ async function getHealth() {
   ports.frontend.ok = !ports.frontend.available;
   ports.backend.preferred = PREFERRED_BACKEND_PORT;
   ports.backend.selected = PORT_BACKEND;
-  ports.backend.ok = true;
+  // Never hard-coded true: `checkPort` only says whether something holds the
+  // port. A stranger on 8080 is exactly the case that produced a raw HTTP 405
+  // in the Generator, so the report has to distinguish "our backend" from
+  // "something", and say which.
+  ports.backend.serving = await pingBackendReady();
+  // "Nothing is running" and "our backend is running but has not answered yet"
+  // are different situations and only one of them is a fault.
+  ports.backend.expected = ports.backend.expectedInUse;
 
   const issues = checks
     .filter((check) => !check.ok && !["CUDA backend", "Vulkan backend", "CPU backend", "Linux CPU backend", "Linux Vulkan backend", "Linux ROCm backend", "Mac backend"].includes(check.label))
@@ -5652,7 +5659,10 @@ async function getHealth() {
   const source = readRuntimeSource();
   const frontendBuild = getDistBuildInfo();
   return {
-    ok: criticalOk && ports.backend.ok,
+    // Deliberately yes: the backend is started on demand, so a machine that has
+    // not generated an image yet is healthy. `ports.backend.serving` says the
+    // rest, and the Generator reports a real failure when one happens.
+    ok: criticalOk,
     build: SERVER_BUILD,
     root: ROOT,
     // The checkout this process runs from, and the commit the served bundle was
@@ -6195,11 +6205,25 @@ function markBackendReady() {
   setTimeout(() => pollNvidiaVram(true), 1500);
 }
 
+/**
+ * Is *our* image backend answering on the backend port?
+ *
+ * This used to accept any status below 500 as "ready". Paths are a matter of
+ * opinion: the moment something else holds the port — a Python http.server
+ * answers a POST with 501, a bare file server with 405 — the app decided its
+ * backend was up, proxied /sdapi/v1/txt2img straight into that stranger, and the
+ * user saw "Generation failed (HTTP 405)" with a hint about lowering the
+ * resolution. Reserving the port is not the same as serving the route.
+ *
+ * So the probe asks for the route it needs and only 2xx counts. A backend that
+ * is still loading its model answers an error, which is what the caller's
+ * startup wait is for.
+ */
 function pingBackendReady() {
   return new Promise(resolve => {
-    const req = http.get(`http://127.0.0.1:${PORT_BACKEND}/v1/models`, res => {
+    const req = http.get(`http://127.0.0.1:${PORT_BACKEND}/sdapi/v1/progress`, res => {
       res.resume();
-      resolve(res.statusCode >= 200 && res.statusCode < 500);
+      resolve(res.statusCode >= 200 && res.statusCode < 300);
     });
     req.setTimeout(1000, () => {
       req.destroy();
@@ -6248,6 +6272,33 @@ function requestJson(url, payload = null, timeoutMs = 120000) {
 }
 
 function proxyImageBackendRequest(req, res) {
+  // When this app is not the one running a backend, the port may still be held
+  // by something else — a file server, a Python http.server, another tool. Blind
+  // forwarding hands that stranger our request and returns whatever it says,
+  // which is how "Generation failed (HTTP 405)" reached the user with no mention
+  // of a backend. A managed backend is trusted; otherwise the route itself has
+  // to answer before the request is worth sending.
+  const managed = backendProc !== null || openvinoProc !== null;
+  if (!managed) {
+    pingBackendReady().then((serving) => {
+      if (serving) {
+        forwardToImageBackend(req, res);
+        return;
+      }
+      json(res, 503, {
+        ok: false,
+        error:
+          `No image backend is running on port ${PORT_BACKEND}. ` +
+          "Start it from Model Manager, then generate again.",
+        luke: { backendPort: PORT_BACKEND, backendRunning: false },
+      });
+    });
+    return;
+  }
+  forwardToImageBackend(req, res);
+}
+
+function forwardToImageBackend(req, res) {
   const headers = { ...req.headers };
   delete headers.host;
   headers.host = `127.0.0.1:${PORT_BACKEND}`;
