@@ -4,7 +4,7 @@
 
 | | |
 |---|---|
-| **branch** | `main` — `2bf7ea5` (PR #170 merge) |
+| **branch** | `main` — `ec7168a` (PR #171 merge) |
 | **version** | `1.0.0-beta.16` |
 | **ทดสอบ** | `bash validate.sh` → **233 passed · 0 failed · 0 blocked · 1 skipped** (309 s, มี `app/dist` และ `imageio-ffmpeg`) |
 | **ค้าง** | PR #39 (research/reference) และ #40 (FB token) — เปิดมาตั้งแต่ ต.ค. ยังไม่ได้ตัดสินใจ |
