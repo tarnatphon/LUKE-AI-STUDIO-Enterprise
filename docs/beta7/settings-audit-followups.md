@@ -70,7 +70,7 @@ storage-locations · frontend-api-contract · api-route-methods · bundle-budget
 ## 6. บน Mac หลัง merge
 
 ```bash
-cd /volumes/ai
+cd /Volumes/AI
 git fetch origin && git checkout main && git pull --ff-only
 ./mac.sh          # ปิดแอปให้สนิทก่อน; launcher rebuild dist เอง
 ```
