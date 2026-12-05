@@ -1933,6 +1933,29 @@ function estimateModelBytes(modelPath) {
 }
 
 /**
+ * How many bytes an image model actually holds in memory.
+ *
+ * A single checkpoint is its own size. A multi-file set is **all three** files —
+ * the diffusion model, its VAE and its text encoder are resident together. The
+ * pre-flight budget has counted the set since it was written; this accounting did
+ * not, so after loading Z-Image the app reported 3.9 GB in use while 6.7 GB was.
+ *
+ * That number is not decoration: it is what `makeRoomForLoad` reads when deciding
+ * whether a chat model can be loaded next to the image model. Under-reporting it by
+ * a third means the app says there is room when there is not, and the failure lands
+ * as an out-of-memory kill partway through a generation instead of a clear refusal.
+ */
+function estimateImageModelBytes(modelPath) {
+  const own = estimateModelBytes(modelPath);
+  if (!modelPath) return 0;
+  const set = resolveModelSet(path.basename(String(modelPath)));
+  if (!set || !set.complete) return own;
+  // Use the resolver's own total, which measures by name inside MODELS. The path
+  // passed in may be the cache copy, whose folder name is a hash.
+  return Math.max(own, set.totalBytes);
+}
+
+/**
  * What "loaded models" is made of, one entry per thing holding memory.
  *
  * The library card printed a single 13.71 GB with no way to tell whether that
@@ -6187,7 +6210,7 @@ function markBackendReady() {
   // Ready means resident: the in-flight mark becomes a real one, so a later
   // text load is refused on the truth rather than on a guess.
   if (!(Number(imageModelResidentBytes) > 0)) {
-    imageModelResidentBytes = estimateModelBytes(
+    imageModelResidentBytes = estimateImageModelBytes(
       path.isAbsolute(String(currentSettings.model || ""))
         ? String(currentSettings.model)
         : path.join(MODELS, String(currentSettings.model || ""))
@@ -7812,7 +7835,7 @@ async function startBackend(settings = {}) {
   currentSettings.backendBinary = path.basename(backendPath);
 
   // From here until the backend answers, these bytes are already spoken for.
-  imageModelLoadingBytes = estimateModelBytes(imageLoadPath);
+  imageModelLoadingBytes = estimateImageModelBytes(imageLoadPath);
   backendLoadState = {
     active: true,
     phase: "Starting backend...",
@@ -8005,7 +8028,7 @@ async function startBackend(settings = {}) {
         backendLoadState.active = true;
         backendLoadState.phase = "Initializing model...";
         backendLoadState.progress = Math.max(backendLoadState.progress, 95);
-        imageModelResidentBytes = estimateModelBytes(
+        imageModelResidentBytes = estimateImageModelBytes(
           path.isAbsolute(String(currentSettings.model || ""))
             ? String(currentSettings.model)
             : path.join(MODELS, String(currentSettings.model || ""))

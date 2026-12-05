@@ -145,7 +145,11 @@ check(
   "the configured image model is no longer counted by itself",
   !/if \(\(backendReady \|\| backendProc[\s\S]{0,200}estimateModelBytes\(imageModel\)/.test(serveSource)
 );
-check("the flag is set when the backend loads weights", /model files processing completed[\s\S]{0,400}imageModelResidentBytes = estimateModelBytes/.test(serveSource));
+// The estimator's name is not the subject here: whether the resident figure is
+// recorded at that moment is. A multi-file set needs estimateImageModelBytes to be
+// counted as a whole set, so the check accepts either and settles the question in
+// test-model-set-resident-memory.cjs instead.
+check("the flag is set when the backend loads weights", /model files processing completed[\s\S]{0,400}imageModelResidentBytes = estimate(?:Image)?ModelBytes/.test(serveSource));
 check("the flag is cleared when the backend stops", /backendReady = false;\s*\n\s*imageModelResidentBytes = 0;/.test(serveSource));
 check("the planner is used for the choice", serveSource.includes("planContextSize({") && serveSource.includes("Auto-selected context size"));
 check("the reason is logged, including what is resident", serveSource.includes("nothing else is loaded") && serveSource.includes("residentBreakdown()"));

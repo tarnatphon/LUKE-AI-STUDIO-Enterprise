@@ -400,9 +400,9 @@ async function main() {
     }
     assert(ready, "The server starts on a throwaway checkout.");
 
-    const ask = async (target, method) => {
+    const ask = async (target, method, timeoutMs = 20000) => {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 20000);
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
       try {
         const response = await fetch(`${baseUrl}${target}`, {
           method,
@@ -438,12 +438,29 @@ async function main() {
      * accepts. The accepted words are recovered from the calling file rather
      * than from the server, and the URL counts as served if any of them is.
      */
+    // A single abort is not evidence that a route is broken. On a loaded CI runner
+    // one request can exceed 20 s while every other one answers in milliseconds,
+    // and this check then reports a perfectly good route as "timed out or reset" —
+    // which is what happened twice on this branch with no route to blame. One retry
+    // with a longer deadline separates "the runner was busy" from "this route never
+    // answers", and the URL is printed either way so a real failure is actionable.
+    const askWithRetry = async (target, method) => {
+      const first = await ask(target, method);
+      if (first !== "no-answer") return first;
+      console.log(`  [retry] ${method} ${target} did not answer in 20s; trying once more`);
+      const second = await ask(target, method, 45000);
+      if (second === "no-answer") {
+        console.log(`  [no answer twice] ${method} ${target} — this route really does not answer`);
+      }
+      return second;
+    };
+
     const tryVerb = async (url, method, actions) => {
-      let verdict = await ask(url, method);
+      let verdict = await askWithRetry(url, method);
       if (verdict === "served" || !url.endsWith("/probe-id") || !actions?.length) return verdict;
       const base = url.slice(0, -"/probe-id".length);
       for (const action of actions) {
-        if ((await ask(`${base}/${action}`, method)) === "served") {
+        if ((await askWithRetry(`${base}/${action}`, method)) === "served") {
           viaAction.push(`${method} ${url}  →  ${base}/${action}`);
           return "served";
         }
