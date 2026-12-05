@@ -14,7 +14,7 @@ A set is three files in `app/models/`:
 | flag the app now passes | what it is | typical size |
 |---|---|---|
 | `--diffusion-model` | the big weights — **this is the file you pick** | 4–8 GB |
-| `--vae` | the colour decoder: `vae.safetensors`, or `ae.sft` for Flux | 160–330 MB |
+| `--vae` | the colour decoder: **`ae.safetensors`** (Flux's is `ae.sft`) | 335 MB |
 | `--llm` | the text encoder, a `.gguf` | 2.5–4.8 GB |
 
 Drop all three in `app/models/` and the largest one appears in AI Library as a
@@ -28,21 +28,27 @@ with a message telling you to pick the diffusion model instead.
 The best fit for this machine: 6B parameters, Apache 2.0, 8 steps at CFG 1.0,
 and the engine's own docs say it runs on **4 GB** of VRAM.
 
-Download these three into `app/models/`:
+**It is now in AI Library**, under *Z-Image — newest, fastest*. Pick it, confirm,
+and it downloads the three files in the right order — the VAE and the text encoder
+first, then the model — and skips any you already have. You do not need to fetch
+anything by hand.
 
-```
-z_image_turbo-Q4_K.gguf                                 (≈4 GB)
-Qwen3-4B-Instruct-2507-Q4_K_M.gguf                      (≈2.4 GB)
-vae.safetensors                                         (≈330 MB)
-```
+If you would rather do it manually, these are the three files, all verified against
+the repositories:
 
-Sources: `leejet/Z-Image-Turbo-GGUF` (diffusion), `unsloth/Qwen3-4B-Instruct-2507-GGUF`
-(text encoder), and `vae.safetensors` from the Z-Image repository. The VAE from a
-FLUX repo (`ae.sft`) also works — the app accepts both.
+| file | from | size |
+|---|---|---|
+| `z_image_turbo-Q4_K.gguf` | `leejet/Z-Image-Turbo-GGUF` | 3.86 GB |
+| `Qwen3-4B-Instruct-2507-Q4_K_M.gguf` | `unsloth/Qwen3-4B-Instruct-2507-GGUF` | 2.50 GB |
+| `ae.safetensors` | `Comfy-Org/Z-Image-Turbo`, path `split_files/vae/` | 335 MB |
 
-Why Q4_K and not Q8: the set must fit in memory together. Q4_K is ≈6.7 GB total;
-Q8_0 is ≈10.5 GB and leaves almost nothing of the ~13–14 GB working budget for the
-image itself. Start at Q4_K.
+Note the VAE is **`ae.safetensors`**, not `vae.safetensors` — an earlier draft of
+this page said the wrong name. The whole set is 6.7 GB.
+
+Why Q4_K and not Q8: the set must fit in memory together. Q4_K is 6.7 GB total;
+Q8_0 is 10.5 GB and leaves almost nothing of the ~13–14 GB working budget for the
+image itself. Start at Q4_K. The third option on the list, Q3_K, is 6.0 GB total
+and is the quant the engine's maintainer documents for a 4 GB card.
 
 Settings are already right — the app detects the family and sends **8 steps,
 CFG 1.0, euler, `simple` scheduler, no negative prompt**. A negative prompt on a
@@ -70,9 +76,10 @@ Apache 2.0.
 ## What the app checks for you
 
 - **A partial set is refused before launch**, naming the file that is missing:
-  *"Put a VAE named vae.safetensors and a Qwen3-4B text encoder .gguf in
-  app/models/ next to it."* Previously this failed deep inside the engine, or
-  silently produced a black image.
+  *"Put a VAE named vae.safetensors … in app/models/ next to it."* (The message
+  offers the names the resolver accepts — `ae.safetensors`, `vae.safetensors` or
+  `ae.sft`.) Previously this failed deep inside the engine, or silently produced a
+  black image.
 - **The memory budget counts all three files.** It used to measure only the
   diffusion model, under-reporting a Z-Image load by 2.8 GB — the difference
   between a load and an out-of-memory kill midway through the first image.

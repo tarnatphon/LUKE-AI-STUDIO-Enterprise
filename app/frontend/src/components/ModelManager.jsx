@@ -191,6 +191,63 @@ const MODEL_FILTERS = [
 
 const MODEL_LIBRARY = [
   {
+    // The model this app was ranked best-fit for an 18 GB M3 Pro, and the one it
+    // could not offer until now: it is a set of three files, not a checkpoint.
+    //
+    // Sizes and filenames verified against the repositories themselves, not typed
+    // from memory — a wrong filename here is a 404 in the middle of a 3.86 GB
+    // download. Q4_K is the quant the engine's maintainer calls the balance point;
+    // Q2_K visible artefacts appear below Q4_K.
+    group: "Z-Image — newest, fastest (downloads 3 files)",
+    items: [
+      {
+        name: "Z-Image Turbo Q4_K",
+        filename: "z_image_turbo-Q4_K.gguf",
+        format: "GGUF + VAE + encoder",
+        approxSize: "6.7 GB total",
+        resolution: "1024x1024",
+        notes: "6B distilled model, Apache 2.0, 8 steps at CFG 1. Downloads its VAE (335 MB) and Qwen3-4B text encoder (2.5 GB) first, then this file. Requires the multi-file loader.",
+        url: "https://huggingface.co/leejet/Z-Image-Turbo-GGUF/resolve/main/z_image_turbo-Q4_K.gguf",
+        recommendedTiers: ["Mid", "High"],
+        // Downloaded before the model; the set is useless without them.
+        requiredFiles: [
+          {
+            label: "the VAE (ae.safetensors)",
+            filename: "ae.safetensors",
+            url: "https://huggingface.co/Comfy-Org/Z-Image-Turbo/resolve/main/split_files/vae/ae.safetensors",
+          },
+          {
+            label: "the Qwen3-4B text encoder",
+            filename: "Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
+            url: "https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/main/Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
+          },
+        ],
+      },
+      {
+        name: "Z-Image Turbo Q3_K (smallest)",
+        filename: "z_image_turbo-Q3_K.gguf",
+        format: "GGUF + VAE + encoder",
+        approxSize: "6.0 GB total",
+        resolution: "1024x1024",
+        notes: "The same model at 3.14 GB instead of 3.86 GB. The engine's own docs use this quant for a 4 GB card; artefacts start to show below it.",
+        url: "https://huggingface.co/leejet/Z-Image-Turbo-GGUF/resolve/main/z_image_turbo-Q3_K.gguf",
+        recommendedTiers: ["Mid", "High"],
+        requiredFiles: [
+          {
+            label: "the VAE (ae.safetensors)",
+            filename: "ae.safetensors",
+            url: "https://huggingface.co/Comfy-Org/Z-Image-Turbo/resolve/main/split_files/vae/ae.safetensors",
+          },
+          {
+            label: "the Qwen3-4B text encoder",
+            filename: "Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
+            url: "https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/main/Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
+          },
+        ],
+      },
+    ],
+  },
+  {
     group: "SDXL - Best Quality",
     items: [
       {
@@ -429,6 +486,15 @@ function ModelManager({
   const [isLoadingMoreModels, setIsLoadingMoreModels] = useState(false);
   const searchRequestRef = React.useRef(0);
   const pendingCompanionDownloadRef = React.useRef(null);
+  // Files a model cannot run without, downloaded *before* it rather than after.
+  //
+  // The companion above runs once the model has finished, which is right for a
+  // vision projector: the model works without one. A Z-Image set is the opposite —
+  // the diffusion model is useless until its VAE and text encoder are on disk, and
+  // downloading 3.86 GB first only to be told the set is incomplete is the sort of
+  // thing that makes people give up. So these go first, and the model is only
+  // started when they are all there.
+  const modelDownloadQueueRef = React.useRef([]);
 
 
   const refreshVideoCapability = useCallback(async () => {
@@ -985,6 +1051,24 @@ function ModelManager({
       return;
     }
 
+    // Files the model cannot run without go first. Anything already on disk is
+    // skipped, so a second model in the same family (Z-Image Q4 after Q8) does not
+    // fetch the encoder a second time. `requiredFiles: []` on each queued entry is
+    // what stops this from recursing.
+    const required = (Array.isArray(options.requiredFiles) ? options.requiredFiles : [])
+      .filter((file) => file?.url && file?.filename && !allModelNames.includes(file.filename));
+    if (required.length > 0) {
+      modelDownloadQueueRef.current = [
+        ...required.map((file) => ({ url: file.url, filename: file.filename })),
+        { url, filename: expectedFilename },
+      ];
+      const next = modelDownloadQueueRef.current.shift();
+      return downloadByUrl(next.url, next.filename, null, {
+        skipExistingConfirm: true,
+        requiredFiles: [],
+      });
+    }
+
     try {
       pendingCompanionDownloadRef.current = companion;
       let res;
@@ -1048,6 +1132,17 @@ function ModelManager({
             fetchModels();
             const companion = pendingCompanionDownloadRef.current;
             pendingCompanionDownloadRef.current = null;
+            // Continue a staged set: the next required file, then the model itself.
+            const queuedNext = modelDownloadQueueRef.current.shift();
+            if (queuedNext) {
+              setTimeout(() => {
+                downloadByUrl(queuedNext.url, queuedNext.filename, null, {
+                  skipExistingConfirm: true,
+                  requiredFiles: [],
+                });
+              }, 400);
+              return;
+            }
             if (companion?.url && companion?.filename && !allModelNames.includes(companion.filename)) {
               setTimeout(() => {
                 downloadByUrl(
@@ -1290,9 +1385,13 @@ function ModelManager({
 
     const confirmed = await showConfirm({
       title: "Download Model?",
-      message: model.projectorUrl
-        ? `Download "${model.name}" (~${model.approxSize}) and its required vision projector?`
-        : `Download "${model.name}" (~${model.approxSize})?`,
+      message: model.requiredFiles?.length
+        // Say three files, because that is what lands in app/models/ — "6.7 GB"
+        // alone reads as one download and the extra files are then a surprise.
+        ? `Download "${model.name}"? It is a set of ${model.requiredFiles.length + 1} files (~${model.approxSize}): this file plus ${model.requiredFiles.map((file) => file.label || file.filename).join(" and ")}. The other files download first.`
+        : model.projectorUrl
+          ? `Download "${model.name}" (~${model.approxSize}) and its required vision projector?`
+          : `Download "${model.name}" (~${model.approxSize})?`,
       confirmLabel: "Download",
     });
     if (confirmed) {
@@ -1301,7 +1400,9 @@ function ModelManager({
         model.filename,
         model.projectorUrl && model.projectorFilename
           ? { url: model.projectorUrl, filename: model.projectorFilename }
-          : null
+          : null,
+        // A model that is a set of three files downloads the other two first.
+        { requiredFiles: model.requiredFiles || [] }
       );
     }
   };
