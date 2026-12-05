@@ -1,7 +1,7 @@
 import { TEXT_MODEL_LIBRARY } from "../lib/text-model-library.mjs";
 import { buildLibraryFromFeed } from "../lib/model-library-feed.mjs";
 import { describeDownload as describeDownloadJob } from "../lib/download-progress-label.mjs";
-import { describeSetDownload } from "../lib/download-set-progress.mjs";
+import { describeSetDownload, pickSetOwner } from "../lib/download-set-progress.mjs";
 import { getSliderStyle } from "../lib/slider-style.mjs";
 import { safeExternalUrl } from "../lib/safe-link.mjs";
 import React, { memo, useState, useEffect, useCallback } from "react";
@@ -570,6 +570,7 @@ function ModelManager({
   }, []);
 
   const activeDownloadJobs = Object.values(downloadJobs).filter((job) => job?.active);
+
   const getDownloadJob = useCallback((...ids) => {
     const wanted = ids.filter(Boolean).map(String);
     return Object.values(downloadJobs).find((job) => wanted.includes(String(job.filename)) || wanted.includes(String(job.id)));
@@ -842,6 +843,25 @@ function ModelManager({
     }, modelSearch ? 400 : 0);
     return () => clearTimeout(timer);
   }, [activeModelType, modelSearch, selectedFilters]);
+
+  /**
+   * The one card that owns a shared download.
+   *
+   * Z-Image Q4_K and Q3_K fetch the same VAE and the same text encoder, so a job
+   * for `ae.safetensors` matched both cards: clicking Q4 showed "Downloading" on
+   * Q3 as well, and both buttons were disabled — the click looked like it had
+   * started two models when it started one. Lives below visibleModelLibrary
+   * because that is what it reads.
+   */
+  const downloadOwner = pickSetOwner(
+    (Array.isArray(visibleModelLibrary) ? visibleModelLibrary : []).flatMap((section) =>
+      (section?.items || [])
+        .filter((item) => item?.filename)
+        .map((item) => ({ filename: item.filename, requiredFiles: item.requiredFiles || [] }))
+    ),
+    activeDownloadJobs,
+    downloadingModelId
+  );
 
   const toggleModelFilter = (filterId) => {
     setSelectedFilters((current) => (
@@ -3017,12 +3037,15 @@ function ModelManager({
                   `${model.filename}.zip`,
                   ...(model.requiredFiles || []).map((file) => file.filename)
                 );
-                const downloading = Boolean(downloadJob?.active);
+                // `owned` is what stops the Q3 card claiming the Q4 download: both
+                // quants fetch the same VAE and encoder, so the job matched both.
+                const owned = !downloadOwner || downloadOwner === model.filename;
+                const downloading = Boolean(downloadJob?.active) && owned;
                 // A model that arrives as three files gets ONE bar for the set.
                 // Without this the card says "6.7 GB total" while the bar tracks
                 // the 335 MB VAE and restarts twice more — three separate "0 to
                 // 100%" runs passing off as the progress of one download.
-                const setProgress = (model.requiredFiles || []).some((file) => file.expectedBytes)
+                const setProgress = owned && (model.requiredFiles || []).some((file) => file.expectedBytes)
                   ? describeSetDownload({
                       files: [...model.requiredFiles, { filename: model.filename, label: model.name, expectedBytes: model.modelBytes }],
                       jobs: Object.values(downloadJobs),

@@ -8625,8 +8625,19 @@ function startModelDownload(url, overrideFilename = null, targetDir = MODELS, ki
 
   const destPath = path.join(targetDir, filename);
   const tempPath = `${destPath}.part`;
+  // A partial left by a dropped connection is kept, not deleted: it is what makes a
+  // retry resume instead of starting a 3.9 GB transfer again. A redirect is the same
+  // transfer, so it neither reads nor clears it — and the old code unlinked here on
+  // every first request, throwing away the very bytes the failure message promised
+  // to keep.
+  let resumeFrom = 0;
   if (redirectCount === 0) {
-    try { fs.unlinkSync(tempPath); } catch (_) {}
+    try {
+      const partial = fs.statSync(tempPath);
+      if (partial.isFile() && partial.size > 0) resumeFrom = partial.size;
+    } catch (_) {
+      resumeFrom = 0;
+    }
   }
 
   const job = activeModelDownloads.get(id) || {
@@ -8669,7 +8680,11 @@ function startModelDownload(url, overrideFilename = null, targetDir = MODELS, ki
   }
 
   let downloadFinalized = false;
-  const fileStream = fs.createWriteStream(tempPath);
+  // `start` puts the first byte at the end of the partial; the stream must open in
+  // append mode or it would overwrite what is already there.
+  const fileStream = resumeFrom > 0
+    ? fs.createWriteStream(tempPath, { flags: "a" })
+    : fs.createWriteStream(tempPath);
 
   const failDownload = (message, err = null) => {
     if (downloadFinalized) return;
@@ -8683,7 +8698,20 @@ function startModelDownload(url, overrideFilename = null, targetDir = MODELS, ki
       console.error("  [download] Failed:", message);
     }
     try { fileStream.close(); } catch (_) {}
-    try { fs.unlinkSync(tempPath); } catch (_) {}
+    // A failed transfer leaves the .part behind on purpose: the next request for
+    // this file resumes into it, which matters most on a slow connection, and the
+    // status tool reports it as STOPPED rather than IDLE. The one exception is a
+    // file shared by several models — the VAE and the text encoder of the Z-Image
+    // sets — where a good copy may already be on disk and deleting it would
+    // destroy work that was never part of this failed download.
+    const sharedCopyIsGood = typeof isModelPart === "function" &&
+      isModelPart(filename) &&
+      fs.existsSync(destPath) &&
+      fs.statSync(destPath).size > 0 &&
+      !fs.existsSync(tempPath);
+    if (sharedCopyIsGood) {
+      try { fs.unlinkSync(tempPath); } catch (_) {}
+    }
     activeModelDownloads.delete(id);
     activeModelDownloads.set(id, job);
     downloadState = summarizeModelDownloads();
@@ -8694,13 +8722,19 @@ function startModelDownload(url, overrideFilename = null, targetDir = MODELS, ki
   });
   
   const client = url.startsWith("https") ? https : http;
-  const request = client.get(url, {
-    headers: {
-      "User-Agent": "Uncensored-AI-Studio/1.0 (+https://github.com/techjarves/Uncensored-AI-Studio)",
-      "Accept": "application/octet-stream, application/x-safetensors, */*",
-      "Referer": "https://huggingface.co/",
-    },
-  }, (response) => {
+  const headers = {
+    "User-Agent": "Uncensored-AI-Studio/1.0 (+https://github.com/techjarves/Uncensored-AI-Studio)",
+    "Accept": "application/octet-stream, application/x-safetensors, */*",
+    "Referer": "https://huggingface.co/",
+  };
+  if (resumeFrom > 0) {
+    // Ask for the remainder. Hugging Face's CDN honours this (206), and a server
+    // that does not simply sends the whole file again — handled below by starting
+    // the partial over rather than appending to it twice.
+    headers.Range = `bytes=${resumeFrom}-`;
+    console.log(`  [download] Resuming ${filename} at ${formatBytes(resumeFrom)}`);
+  }
+  const request = client.get(url, { headers }, (response) => {
     // Keep the SAME object in the map, with the handles the cancel path needs.
   //
   // This used to be `{ ...job, request, fileStream, destPath, tempPath }`: a copy in
@@ -8737,14 +8771,32 @@ function startModelDownload(url, overrideFilename = null, targetDir = MODELS, ki
       return;
     }
 
-    if (response.statusCode !== 200) {
+    // A server that ignores our Range and sends the whole file is not an error;
+    // it just means this transfer must start from zero rather than append.
+    const isPartialResponse = response.statusCode === 206 && resumeFrom > 0;
+    if (response.statusCode === 200 && resumeFrom > 0) {
+      // The server ignored our Range and is sending the whole file. The stream was
+      // opened in append mode, so the partial has to go or the file would contain
+      // its first half twice. Nothing has been written yet at this point.
+      console.log(`  [download] ${filename}: the server ignored the resume request, starting over`);
+      try { fs.truncateSync(tempPath, 0); } catch (_) {}
+    }
+    if (response.statusCode !== 200 && !isPartialResponse) {
       failDownload(describeDownloadHttpError(response.statusCode, url, response.headers));
       return;
     }
 
-    const totalBytes = parseInt(response.headers["content-length"], 10) || 0;
+    // Content-Length describes the bytes that follow: the remainder on a 206, and
+    // the whole file on a 200. The job reports the whole file either way, because
+    // that is what the person watching wants and what the bar is drawn against.
+    const responseBytes = parseInt(response.headers["content-length"], 10) || 0;
+    const alreadyOnDisk = isPartialResponse ? resumeFrom : 0;
+    const totalBytes = isPartialResponse
+      ? (responseBytes > 0 ? alreadyOnDisk + responseBytes : 0)
+      : responseBytes;
     job.totalBytes = totalBytes;
-    let downloadedBytes = 0;
+    job.resumedBytes = alreadyOnDisk;
+    let downloadedBytes = alreadyOnDisk;
     let startTime = Date.now();
     let lastTime = startTime;
     let lastDownloaded = 0;
@@ -8777,7 +8829,18 @@ function startModelDownload(url, overrideFilename = null, targetDir = MODELS, ki
     });
 
     response.on("aborted", () => {
-      failDownload(`Download interrupted before ${filename} finished. Delete and retry the model download.`);
+      // The transfer stopped mid-flight — the connection died, or the machine went
+      // to sleep. Nothing is wrong with the bytes already on disk, so the message
+      // says what happened and that a retry keeps them. It also names the file:
+      // for a model that arrives as a set, the model's own file is the *last* one,
+      // so the companion failures come first and used to read as if the model
+      // itself had broken. And "Delete and retry" was simply wrong advice — the
+      // file is already gone, and the partial is kept on purpose.
+      failDownload(
+        `The connection dropped while downloading ${filename} at ${job.progress > 0 ? `${job.progress}%` : "the start"} ` +
+        `(${formatBytes(downloadedBytes)}${totalBytes > 0 ? ` of ${formatBytes(totalBytes)}` : ""}). Nothing is wrong with ` +
+        `what arrived — click Download again and it carries on.`
+      );
     });
 
     response.on("error", (err) => {
