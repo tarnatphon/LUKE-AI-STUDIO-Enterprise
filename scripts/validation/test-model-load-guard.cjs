@@ -174,7 +174,10 @@ async function main() {
   });
 
   test("serve.cjs: ตั้งค่า in-flight ตอนสั่งโหลด และเคลียร์เมื่อพร้อม/ถูกปิด", () => {
-    assert.match(serveSource, /imageModelLoadingBytes = estimateModelBytes\(imageLoadPath\)/);
+    // Either estimator is correct here; what the guard cares about is that the
+    // in-flight bytes are recorded from the load path. The set-aware estimator is
+    // required by test-model-set-resident-memory.cjs.
+    assert.match(serveSource, /imageModelLoadingBytes = estimate(?:Image)?ModelBytes\(imageLoadPath\)/);
     assert.match(
       serveSource,
       /imageModelResidentBytes = 0;\n\s*imageModelLoadingBytes = 0;/,
@@ -182,7 +185,7 @@ async function main() {
     );
     assert.match(
       serveSource,
-      /imageModelResidentBytes = estimateModelBytes\([\s\S]{0,220}?\);\n\s*imageModelLoadingBytes = 0;/,
+      /imageModelResidentBytes = estimate(?:Image)?ModelBytes\([\s\S]{0,220}?\);\n\s*imageModelLoadingBytes = 0;/,
       "cleared when the image model becomes resident",
     );
     assert.match(serveSource, /llmModelLoadingBytes = estimateModelBytes\(loadPath\)/);
@@ -203,7 +206,7 @@ async function main() {
       serveSource.indexOf("function markBackendReady()"),
       serveSource.indexOf("function pingBackendReady()"),
     );
-    assert.match(ready, /imageModelResidentBytes = estimateModelBytes\(/, "ready means resident");
+    assert.match(ready, /imageModelResidentBytes = estimate(?:Image)?ModelBytes\(/, "ready means resident");
     assert.match(ready, /imageModelLoadingBytes = 0;/, "and no longer in flight");
     // The backend's own exit handler clears it too: a model that died mid-load
     // must not make the next text load look like the machine is full.
