@@ -1445,7 +1445,12 @@ if (osPlatform === "win32") {
     BACKEND_PATH = BACKEND_PATHS.linuxVulkan;
   }
 }
-const MODELS  = path.join(ROOT, "app", "models");
+// A test that exercises a real download must not write gigabytes into the checkout
+// the user is working in. The override exists so a suite can point the image models
+// folder at a throwaway directory and clean it up afterwards.
+const MODELS  = process.env.LUKE_AI_TEST_MODELS_DIR
+  ? path.resolve(process.env.LUKE_AI_TEST_MODELS_DIR)
+  : path.join(ROOT, "app", "models");
 if (!fs.existsSync(MODELS)) {
   fs.mkdirSync(MODELS, { recursive: true });
 }
@@ -8687,7 +8692,19 @@ function startModelDownload(url, overrideFilename = null, targetDir = MODELS, ki
       "Referer": "https://huggingface.co/",
     },
   }, (response) => {
-    activeModelDownloads.set(id, { ...job, request, fileStream, destPath, tempPath });
+    // Keep the SAME object in the map, with the handles the cancel path needs.
+  //
+  // This used to be `{ ...job, request, fileStream, destPath, tempPath }`: a copy in
+  // the map while the data handler kept updating the original reference. The result
+  // was a download that ran to completion reporting 0 bytes and 0% — "Preparing"
+  // for the whole transfer, then straight to done. The handles must be attached to
+  // the live object rather than a snapshot of it, because Stop reads them back off
+  // whatever the map holds.
+  job.request = request;
+  job.fileStream = fileStream;
+  job.destPath = destPath;
+  job.tempPath = tempPath;
+  activeModelDownloads.set(id, job);
     // Handle redirects (HuggingFace resolve URLs redirect to Cloudfront/S3)
     if ([301, 302, 303, 307, 308].includes(response.statusCode)) {
       const redirectUrl = response.headers.location ? new URL(response.headers.location, url).toString() : "";
@@ -8816,7 +8833,19 @@ function startModelDownload(url, overrideFilename = null, targetDir = MODELS, ki
   request.on("error", (err) => {
     failDownload(err.message, err);
   });
-  activeModelDownloads.set(id, { ...job, request, fileStream, destPath, tempPath });
+  // Keep the SAME object in the map, with the handles the cancel path needs.
+  //
+  // This used to be `{ ...job, request, fileStream, destPath, tempPath }`: a copy in
+  // the map while the data handler kept updating the original reference. The result
+  // was a download that ran to completion reporting 0 bytes and 0% — "Preparing"
+  // for the whole transfer, then straight to done. The handles must be attached to
+  // the live object rather than a snapshot of it, because Stop reads them back off
+  // whatever the map holds.
+  job.request = request;
+  job.fileStream = fileStream;
+  job.destPath = destPath;
+  job.tempPath = tempPath;
+  activeModelDownloads.set(id, job);
   downloadState = summarizeModelDownloads();
   return { id, filename };
 }
