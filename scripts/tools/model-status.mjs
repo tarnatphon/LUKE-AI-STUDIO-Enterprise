@@ -102,6 +102,40 @@ export function describeStatus(progress, models, { folders = FOLDERS } = {}) {
   return lines.join("\n");
 }
 
+/**
+ * Is the server answering with the code that is on disk?
+ *
+ * `/api/download-progress` and `/api/models` are computed by the *running process*.
+ * `./mac.sh` starts a server and leaves it up, so a `git pull` under a live app
+ * changes the checkout without changing the answers: the process keeps serving what
+ * it loaded at boot. That is not hypothetical — it reported a complete Z-Image set
+ * as three unrelated "single file" rows, because the set folding did not exist in
+ * the commit that process was running. Every line of that report was true of the
+ * old server and false of the folder.
+ *
+ * The fix is not to guess, it is to say so. /api/health already compares the commit
+ * the process booted from against the commit in the checkout.
+ *
+ * @returns {string[]} warning lines, empty when the server matches the disk
+ */
+export function describeStaleness(health) {
+  if (!health || typeof health !== "object") return [];
+  const short = (value) => String(value || "").slice(0, 7);
+  const running = health.process?.commit;
+  const onDisk = health.source?.commit;
+  const lines = [];
+  if (running && onDisk && running !== onDisk) {
+    lines.push(`STALE SERVER This app started on ${short(running)} but the checkout is at ${short(onDisk)}.`);
+  } else if (health.restartRequired === true) {
+    lines.push("STALE SERVER This app is older than the code on disk.");
+  } else {
+    return [];
+  }
+  lines.push("             The list below is that older build's answer, not what the folder holds now.");
+  lines.push("             Restart it (./mac.sh) and run this again before trusting it.");
+  return lines;
+}
+
 /** Any ".part" file anywhere the app downloads into, as a last-resort check. */
 export function findPartialFiles(folders = FOLDERS) {
   const found = [];
@@ -156,6 +190,12 @@ async function main() {
   }
 
   const models = (await ask("/api/models")) || { models: [] };
+  // Warn first: the warning is about the lines that follow it.
+  const stale = describeStaleness(await ask("/api/health"));
+  if (stale.length > 0) {
+    for (const line of stale) console.log(line);
+    console.log("");
+  }
   console.log(describeStatus(progress, models));
   console.log("");
 }

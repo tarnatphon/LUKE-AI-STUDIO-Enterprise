@@ -198,6 +198,56 @@ async function main() {
     assert.match(fs.readFileSync(TOOL, "utf8"), /\/api\/download-progress/);
   });
 
+  console.log("\n=== 7. A server older than the checkout is not trusted ===");
+  {
+    // This is the real report from the owner's machine. After `git pull` under a
+    // running app the process still answers from the code it booted with, and it
+    // listed a complete Z-Image set as three unrelated single-file rows.
+    const stale = tool.describeStaleness({
+      process: { commit: "9c43936aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+      source: { commit: "ba200043c327d3c380a711c1e562b99dd68e3fa3" },
+      restartRequired: true,
+    });
+    check("it says the server is older than the code", () => {
+      assert.ok(stale.length >= 2, `expected a warning, got ${JSON.stringify(stale)}`);
+      assert.match(stale[0], /STALE SERVER/);
+      assert.match(stale[0], /9c43936/);
+      assert.match(stale[0], /ba20004/);
+    });
+    check("it says the list below is not the folder", () => {
+      assert.match(stale.join("\n"), /older build's answer, not what the folder holds/);
+    });
+    check("it tells them to restart, in the command they already use", () => {
+      assert.match(stale.join("\n"), /mac\.sh/);
+    });
+    check("a matched server says nothing at all", () => {
+      assert.deepStrictEqual(tool.describeStaleness({
+        process: { commit: "ba200043c3" },
+        source: { commit: "ba200043c3" },
+        restartRequired: false,
+      }), []);
+    });
+    check("an unreachable health endpoint is not a failure", () => {
+      assert.deepStrictEqual(tool.describeStaleness(null), []);
+      assert.deepStrictEqual(tool.describeStaleness({}), []);
+    });
+    check("restartRequired alone is enough to warn", () => {
+      // The two commits can agree (same checkout, edited files) while the process
+      // still predates them; the flag is the server's own verdict, so believe it.
+      const only = tool.describeStaleness({ restartRequired: true });
+      assert.match(only[0], /STALE SERVER/);
+    });
+    check("the warning is printed before the lines it is about", () => {
+      const source = fs.readFileSync(TOOL, "utf8");
+      const warn = source.indexOf("describeStaleness(await ask");
+      const report = source.indexOf("console.log(describeStatus(progress, models))");
+      assert.ok(warn > 0 && report > 0 && warn < report, "a warning after the list reads as if the list is fine");
+    });
+    check("health is asked, so the tool can tell", () => {
+      assert.match(fs.readFileSync(TOOL, "utf8"), /\/api\/health/);
+    });
+  }
+
   console.log(`\n${failed === 0 ? "PASS" : "FAIL"}: ${passed} model-status checks${failed ? `, ${failed} failed` : ""}`);
   if (failed > 0) process.exit(1);
 }
