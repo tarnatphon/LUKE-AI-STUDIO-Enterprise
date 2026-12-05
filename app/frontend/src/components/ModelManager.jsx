@@ -1,6 +1,7 @@
 import { TEXT_MODEL_LIBRARY } from "../lib/text-model-library.mjs";
 import { buildLibraryFromFeed } from "../lib/model-library-feed.mjs";
 import { describeDownload as describeDownloadJob } from "../lib/download-progress-label.mjs";
+import { describeSetDownload } from "../lib/download-set-progress.mjs";
 import { getSliderStyle } from "../lib/slider-style.mjs";
 import { safeExternalUrl } from "../lib/safe-link.mjs";
 import React, { memo, useState, useEffect, useCallback } from "react";
@@ -205,7 +206,13 @@ const MODEL_LIBRARY = [
         name: "Z-Image Turbo Q4_K",
         filename: "z_image_turbo-Q4_K.gguf",
         format: "GGUF + VAE + encoder",
-        approxSize: "6.7 GB total",
+        // 3.86 GB model + 319.8 MB VAE + 2.5 GB encoder = 6.6 GB, in the same
+        // binary units the server prints. It said 6.7 until the three pieces were
+        // added up for the progress bar — the prose had been rounding up.
+        approxSize: "6.6 GB total",
+        // This file alone, for the set's progress bar. `approxSize` is text
+        // because it is displayed; a bar cannot total text.
+        modelBytes: 3.86 * 1024 ** 3,
         resolution: "1024x1024",
         notes: "6B distilled model, Apache 2.0, 8 steps at CFG 1. Downloads its VAE (335 MB) and Qwen3-4B text encoder (2.5 GB) first, then this file. Requires the multi-file loader.",
         url: "https://huggingface.co/leejet/Z-Image-Turbo-GGUF/resolve/main/z_image_turbo-Q4_K.gguf",
@@ -215,11 +222,17 @@ const MODEL_LIBRARY = [
           {
             label: "the VAE (ae.safetensors)",
             filename: "ae.safetensors",
+            // 319.8 MB. The card's prose says "335 MB" because that is the same
+            // bytes counted in MiB — the mismatch that started this. The bar totals
+            // these, so they must be real bytes, not the rounded prose.
+            expectedBytes: 335_299_812,
             url: "https://huggingface.co/Comfy-Org/Z-Image-Turbo/resolve/main/split_files/vae/ae.safetensors",
           },
           {
             label: "the Qwen3-4B text encoder",
             filename: "Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
+            // "encoder (2.5 GB)" on the card; see the note on the VAE above.
+            expectedBytes: 2.47 * 1024 ** 3,
             url: "https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/main/Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
           },
         ],
@@ -228,7 +241,8 @@ const MODEL_LIBRARY = [
         name: "Z-Image Turbo Q3_K (smallest)",
         filename: "z_image_turbo-Q3_K.gguf",
         format: "GGUF + VAE + encoder",
-        approxSize: "6.0 GB total",
+        approxSize: "5.9 GB total", // 3.14 GB model + 319.8 MB VAE + 2.5 GB encoder
+        modelBytes: 3.14 * 1024 ** 3,
         resolution: "1024x1024",
         notes: "The same model at 3.14 GB instead of 3.86 GB. The engine's own docs use this quant for a 4 GB card; artefacts start to show below it.",
         url: "https://huggingface.co/leejet/Z-Image-Turbo-GGUF/resolve/main/z_image_turbo-Q3_K.gguf",
@@ -237,11 +251,17 @@ const MODEL_LIBRARY = [
           {
             label: "the VAE (ae.safetensors)",
             filename: "ae.safetensors",
+            // 319.8 MB. The card's prose says "335 MB" because that is the same
+            // bytes counted in MiB — the mismatch that started this. The bar totals
+            // these, so they must be real bytes, not the rounded prose.
+            expectedBytes: 335_299_812,
             url: "https://huggingface.co/Comfy-Org/Z-Image-Turbo/resolve/main/split_files/vae/ae.safetensors",
           },
           {
             label: "the Qwen3-4B text encoder",
             filename: "Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
+            // "encoder (2.5 GB)" on the card; see the note on the VAE above.
+            expectedBytes: 2.47 * 1024 ** 3,
             url: "https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/main/Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
           },
         ],
@@ -2998,6 +3018,17 @@ function ModelManager({
                   ...(model.requiredFiles || []).map((file) => file.filename)
                 );
                 const downloading = Boolean(downloadJob?.active);
+                // A model that arrives as three files gets ONE bar for the set.
+                // Without this the card says "6.7 GB total" while the bar tracks
+                // the 335 MB VAE and restarts twice more — three separate "0 to
+                // 100%" runs passing off as the progress of one download.
+                const setProgress = (model.requiredFiles || []).some((file) => file.expectedBytes)
+                  ? describeSetDownload({
+                      files: [...model.requiredFiles, { filename: model.filename, label: model.name, expectedBytes: model.modelBytes }],
+                      jobs: Object.values(downloadJobs),
+                      done: modelNames,
+                    })
+                  : null;
                 const systemTier = getHardwareTier(specs);
                 const isRecommended = typeof model.recommendedFit === "boolean"
                   ? model.recommendedFit
@@ -3044,15 +3075,21 @@ function ModelManager({
                           <span style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
                             <span className="loading-dot"></span>
                             Downloading
+                            {setProgress ? ` ${setProgress.step}/${setProgress.steps}` : ""}
                           </span>
-                          <span>{describeDownloadJob(downloadJob).label}</span>
+                          <span>{setProgress ? setProgress.label : describeDownloadJob(downloadJob).label}</span>
                         </div>
                         <div className="model-progress-bar">
-                          <div className="model-progress-fill" style={{ width: `${Math.min(100, Math.max(0, Number(downloadJob?.progress) || 0))}%`, transition: "width 0.2s ease" }}></div>
+                          <div className="model-progress-fill" style={{ width: `${Math.min(100, Math.max(0, setProgress ? setProgress.percent : (Number(downloadJob?.progress) || 0)))}%`, transition: "width 0.2s ease" }}></div>
                         </div>
-                        {describeDownloadJob(downloadJob).detail && (
+                        {(setProgress?.detail || describeDownloadJob(downloadJob).detail) && (
                           <div style={{ fontSize: "0.7rem", color: "var(--md-sys-color-outline)", marginTop: "4px" }}>
-                            {describeDownloadJob(downloadJob).detail}
+                            {setProgress?.detail || describeDownloadJob(downloadJob).detail}
+                          </div>
+                        )}
+                        {setProgress?.stage && (
+                          <div style={{ fontSize: "0.7rem", color: "var(--md-sys-color-outline)", marginTop: "2px" }}>
+                            {setProgress.stage}
                           </div>
                         )}
                       </div>
