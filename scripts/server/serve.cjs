@@ -9095,6 +9095,10 @@ function resolveModelSet(modelPath) {
     vae,
     textEncoder,
     missing,
+    // The one question every caller asks. Computed here so nobody has to remember
+    // that "complete" means an empty `missing` list — reading a `.complete` that
+    // was never set is silently false, which is how the set row lost its size.
+    complete: missing.length === 0,
     // The whole set is what must fit in memory, not the diffusion file alone.
     totalBytes: [diffusionModel, vae, textEncoder]
       .filter(Boolean)
@@ -9110,6 +9114,40 @@ function resolveModelSet(modelPath) {
 function isModelComponentFile(filename) {
   const lower = path.basename(String(filename || "")).toLowerCase();
   return /^(vae|ae)([-_.][a-z0-9_-]+)?[.](safetensors|sft|ckpt)$/.test(lower);
+}
+
+/**
+ * "This file is a part of a model, not a model."
+ *
+ * Two families qualify: the diffusion half (Z-Image and friends, via
+ * isModelSetMember) and the VAE. A VAE is not a diffusion model, so it was not
+ * covered — and after downloading a Z-Image set the image tab listed
+ * `ae.safetensors` as its own model, which the loader then refused. Listing three
+ * files as three models is the same mistake in a different place.
+ */
+function isModelPart(filename) {
+  const name = path.basename(String(filename || ""));
+  // The diffusion model of a set IS the row. Without this first line it matches
+  // isModelSetMember and gets folded away, which would hide the only loadable file
+  // in the folder — the opposite of the bug this function exists to fix.
+  const own = resolveModelSet(name);
+  if (own && own.diffusionModel === name) return false;
+  if (isModelComponentFile(name)) return true;
+  if (!name.toLowerCase().endsWith(".gguf")) return false;
+
+  // The text encoder of a set, which is a gguf like any other. It is recognised by
+  // asking the resolver about each diffusion model in the folder: if that model's
+  // chosen encoder is this file, then this file is a part, not a model.
+  try {
+    const siblings = fs.readdirSync(MODELS);
+    for (const sibling of siblings) {
+      if (sibling === name) continue;
+      if (!modelSetArchitecture(sibling)) continue;
+      const set = resolveModelSet(sibling);
+      if (set && set.textEncoder === name) return true;
+    }
+  } catch (_) {}
+  return false;
 }
 
 /** True when this file is one half of a multi-file model. */
@@ -31827,10 +31865,52 @@ if (req.url === "/api/image-to-video/generate" && req.method === "POST") {
   // GET /api/models — list available model files
   if (req.url === "/api/models" && req.method === "GET") {
     try {
-      let files = fs.readdirSync(MODELS).filter(isModelFile).map((filename) => {
+      // One row per *model*, not per file. A Z-Image set is three files on disk and
+      // one thing to pick, so the parts are folded into the diffusion model that
+      // launches them. The parts still exist — they are just not offered as models.
+      const justFiles = fs.readdirSync(MODELS).filter(isModelFile);
+      const setParts = new Set(justFiles.filter((filename) => isModelPart(filename)));
+      // A part that is itself the diffusion model of a set is kept: it is the row.
+      for (const filename of justFiles) {
+        const set = resolveModelSet(filename);
+        if (set) setParts.delete(filename);
+      }
+      let files = justFiles
+        .filter((filename) => !setParts.has(filename))
+        .map((filename) => {
         const info = getModelInfo(filename);
         if (String(filename).toLowerCase().endsWith(".gguf")) {
           info.integrity = checkModelIntegrity(path.join(MODELS, filename));
+        }
+        // Say what else the row needs, so a half-downloaded set is visible in the
+        // list rather than only at the moment of clicking Load.
+        const set = resolveModelSet(filename);
+        // `set &&` is load-bearing: resolveModelSet returns null for every ordinary
+        // checkpoint, and reading .complete off null threw — which the catch below
+        // turned into an empty list rather than an error.
+        // Attached even when the set is incomplete: "needs 2 more files" is useful
+        // *before* clicking Load, and that is the state a half-finished download
+        // leaves behind.
+        if (set) {
+          info.modelSet = {
+            architecture: set.architecture,
+            vae: set.vae,
+            textEncoder: set.textEncoder,
+            complete: set.complete,
+            missing: set.missing,
+            // The row's size is the whole set: 3.9 GB plus a 2.5 GB encoder and a
+            // VAE is what has to fit in memory, and the memory checks agree.
+            totalBytes: set.totalBytes,
+          };
+          // The row itself carries the set's size, because that is the number the
+          // user is deciding on and the number the memory check will use. A row
+          // reading "3.9 GB" for a 6.9 GB load understates it by a third. An
+          // incomplete set keeps its own size, since the rest is not on disk yet.
+          if (set.complete) {
+            info.sizeBytes = set.totalBytes;
+            info.size = formatBytes(set.totalBytes);
+            info.setFileCount = 1 + [set.vae, set.textEncoder].filter(Boolean).length;
+          }
         }
         return info;
       });
