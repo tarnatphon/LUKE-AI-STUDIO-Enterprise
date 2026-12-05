@@ -154,3 +154,46 @@ export function describeSetDownload({ files, jobs = [], done = [], now = Date.no
     })),
   };
 }
+
+/**
+ * Which card owns a download that several models share.
+ *
+ * Z-Image Q4_K and Q3_K download the *same* VAE and the *same* Qwen encoder — one
+ * copy each on disk, shared by both quants. Matching jobs by filename therefore
+ * matched both cards, and clicking Q4 made the Q3 card claim the download too:
+ *
+ *   Q4 card: "2% — the VAE"
+ *   Q3 card: "2% — the VAE"     ← nothing was downloading for Q3
+ *
+ * Both cards showed "Downloading" and both buttons were disabled, so the click
+ * that started one model looked like it had started two, and the one the owner
+ * actually chose could not be told from the one they did not.
+ *
+ * The rule, in order:
+ *   1. the model the click was meant for, when the page knows it;
+ *   2. otherwise a model whose own file is downloading;
+ *   3. otherwise the first model whose companion is downloading — first in the
+ *      list, so a download restored after a reload still appears on exactly one
+ *      card rather than on all of them.
+ *
+ * @returns {string|null} the filename of the model that owns the download
+ */
+export function pickSetOwner(models, jobs = [], target = null) {
+  const list = (Array.isArray(models) ? models : []).filter((model) => model && model.filename);
+  const active = new Set(
+    (Array.isArray(jobs) ? jobs : [])
+      .filter((job) => job && job.active && job.filename)
+      .map((job) => String(job.filename))
+  );
+  if (target && list.some((model) => String(model.filename) === String(target))) {
+    return String(target);
+  }
+  const own = list.find((model) => active.has(String(model.filename)));
+  if (own) return String(own.filename);
+  const shared = list.find((model) =>
+    (Array.isArray(model.requiredFiles) ? model.requiredFiles : []).some((file) =>
+      active.has(String(file?.filename))
+    )
+  );
+  return shared ? String(shared.filename) : null;
+}

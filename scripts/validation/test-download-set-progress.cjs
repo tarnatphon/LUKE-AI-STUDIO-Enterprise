@@ -74,7 +74,7 @@ function vaeJob(over = {}) {
 }
 
 async function main() {
-  const { describeSetDownload, formatSize, formatDuration } = await import(pathToFileURL(MODULE).href);
+  const { describeSetDownload, formatSize, formatDuration, pickSetOwner } = await import(pathToFileURL(MODULE).href);
 
   console.log("=== 1. The screenshot's numbers now agree ===");
   {
@@ -252,6 +252,69 @@ async function main() {
     });
     check("the step counter is rendered", () => {
       assert.match(manager, /setProgress\.step\}\/\$\{setProgress\.steps/);
+    });
+  }
+
+  console.log("\n=== 7. Two quants sharing one VAE do not both claim the download ===");
+  {
+    // "why q4 -q3 download at the same time I click on q4 not both" — clicking one
+    // made both cards show "Downloading", because the shared VAE matched both.
+    const MODELS = [
+      { filename: "z_image_turbo-Q4_K.gguf", requiredFiles: [{ filename: "ae.safetensors" }, { filename: "Qwen3-4B-Instruct-2507-Q4_K_M.gguf" }] },
+      { filename: "z_image_turbo-Q3_K.gguf", requiredFiles: [{ filename: "ae.safetensors" }, { filename: "Qwen3-4B-Instruct-2507-Q4_K_M.gguf" }] },
+    ];
+    const vaeJob = [{ filename: "ae.safetensors", active: true }];
+
+    check("only one card owns a shared companion download", () => {
+      assert.strictEqual(pickSetOwner(MODELS, vaeJob), "z_image_turbo-Q4_K.gguf");
+    });
+    check("clicking Q4 gives the download to Q4", () => {
+      assert.strictEqual(pickSetOwner(MODELS, vaeJob, "z_image_turbo-Q4_K.gguf"), "z_image_turbo-Q4_K.gguf");
+    });
+    check("clicking Q3 gives it to Q3, not to whichever is first", () => {
+      assert.strictEqual(pickSetOwner(MODELS, vaeJob, "z_image_turbo-Q3_K.gguf"), "z_image_turbo-Q3_K.gguf");
+    });
+    check("the model's own file outranks a shared companion", () => {
+      // Q3's own gguf is moving, so Q3 owns it even though the VAE also matches Q4.
+      const jobs = [...vaeJob, { filename: "z_image_turbo-Q3_K.gguf", active: true }];
+      assert.strictEqual(pickSetOwner(MODELS, jobs), "z_image_turbo-Q3_K.gguf");
+    });
+    check("nothing downloading means no owner", () => {
+      assert.strictEqual(pickSetOwner(MODELS, []), null);
+      assert.strictEqual(pickSetOwner(MODELS, [{ filename: "other.gguf", active: false }]), null);
+    });
+    check("a model with no companions still owns its own download", () => {
+      const plain = [{ filename: "DreamShaperXL.safetensors" }];
+      assert.strictEqual(pickSetOwner(plain, [{ filename: "DreamShaperXL.safetensors", active: true }]), "DreamShaperXL.safetensors");
+    });
+    check("an ownership list that does not contain the target is not obeyed blindly", () => {
+      // After a tab switch the clicked model may not be on screen; fall back to the
+      // shared rule rather than naming a card that is not rendered.
+      assert.strictEqual(pickSetOwner(MODELS, vaeJob, "something-not-listed.gguf"), "z_image_turbo-Q4_K.gguf");
+    });
+    check("the card checks ownership before claiming", () => {
+      const source = fs.readFileSync(MANAGER, "utf8");
+      assert.match(source, /const owned = !downloadOwner \|\| downloadOwner === model\.filename/);
+      assert.match(source, /const downloading = Boolean\(downloadJob\?\.active\) && owned/);
+    });
+  }
+
+  console.log("\n=== 8. A dropped connection says what happened ===");
+  {
+    const server = fs.readFileSync(path.join(root, "scripts", "server", "serve.cjs"), "utf8");
+    check("it names the file that was interrupted", () => {
+      assert.match(server, /connection dropped while downloading \$\{filename\}/);
+    });
+    check("it includes how far it got", () => {
+      assert.match(server, /formatBytes\(downloadedBytes\)/);
+    });
+    check("it no longer tells them the file is corrupt", () => {
+      // "Delete and retry the model download" was wrong: the partial is gone on
+      // failure and preserved on purpose, so there is nothing to delete.
+      assert.doesNotMatch(server, /Download interrupted before \$\{filename\} finished/);
+    });
+    check("it offers the retry that actually works", () => {
+      assert.match(server, /click Download again and it carries on/);
     });
   }
 
