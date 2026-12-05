@@ -8157,6 +8157,41 @@ function makeModelDownloadId(kind, filename) {
   return `${kind || "model"}:${filename || Date.now()}`;
 }
 
+/**
+ * ".part" files left in a model folder, which no other screen shows.
+ *
+ * Only files, never directories, and capped: this runs on every poll of a panel
+ * that refreshes once a second.
+ */
+function listPartialDownloads(dirs) {
+  const found = [];
+  for (const dir of dirs) {
+    let names = [];
+    try {
+      names = fs.readdirSync(dir);
+    } catch (_) {
+      continue;
+    }
+    for (const name of names) {
+      if (!name.endsWith(".part")) continue;
+      const full = path.join(dir, name);
+      try {
+        const stat = fs.statSync(full);
+        if (!stat.isFile()) continue;
+        found.push({
+          filename: name.slice(0, -".part".length),
+          partialFile: name,
+          bytes: stat.size,
+          folder: path.basename(dir),
+          modified: stat.mtimeMs,
+        });
+      } catch (_) {}
+      if (found.length >= 20) return found;
+    }
+  }
+  return found;
+}
+
 function summarizeModelDownloads() {
   const downloads = Array.from(activeModelDownloads.values()).map((job) => ({
     id: job.id,
@@ -32015,10 +32050,16 @@ if (req.url === "/api/image-to-video/generate" && req.method === "POST") {
       }
     }
     const modelSummary = summarizeModelDownloads();
+    // Partial files, reported alongside the jobs. A download killed by a closed
+    // window or a sleeping machine leaves "<name>.part" behind, and it is invisible
+    // in the model list — so the space is gone, nothing says why, and the next
+    // attempt at the same file silently deletes it. Exposing it lets the Library
+    // say "a previous attempt left 1.2 GB" instead of looking idle.
+    const partials = listPartialDownloads([MODELS, LLM_MODELS, SPEECH_MODELS]);
     if ((modelSummary.downloads || []).length > 0) {
-      return json(res, 200, modelSummary);
+      return json(res, 200, { ...modelSummary, partials });
     }
-    return json(res, 200, downloadState);
+    return json(res, 200, { ...downloadState, partials });
   }
 
   // POST /api/cancel-download

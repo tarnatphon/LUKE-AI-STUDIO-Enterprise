@@ -447,6 +447,9 @@ function ModelManager({
   const [downloadProgress, setDownloadProgress] = useState(0);
   const [downloadSpeed, setDownloadSpeed] = useState("");
   const [downloadJobs, setDownloadJobs] = useState({});
+  // Files a killed download left behind. Without this the panel looks idle while
+  // gigabytes sit on disk under names the model list does not show.
+  const [partialDownloads, setPartialDownloads] = useState([]);
   const downloadPollingRef = React.useRef(null);
   const [loadingModelId, setLoadingModelId] = useState(null);
   const [modelLoadProgress, setModelLoadProgress] = useState(null);
@@ -530,6 +533,20 @@ function ModelManager({
       setVideoActionBusy(false);
     }
   };
+
+  // Ask once on open: a stuck .part file from a previous session is exactly the
+  // case where nothing else on screen gives a clue.
+  useEffect(() => {
+    let alive = true;
+    getDownloadProgress()
+      .then((status) => {
+        if (alive && Array.isArray(status?.partials)) setPartialDownloads(status.partials);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   const activeDownloadJobs = Object.values(downloadJobs).filter((job) => job?.active);
   const getDownloadJob = useCallback((...ids) => {
@@ -1033,6 +1050,43 @@ function ModelManager({
     }
   };
 
+  /**
+   * Confirm a download actually reached the server as a running job.
+   *
+   * Called right after a start is accepted. If the job is already finished or gone
+   * when we look, its error is shown here rather than being lost — the polling
+   * loop only reports an error it happens to catch while a job is still tracked.
+   */
+  const watchDownloadStart = (filename, downloadId) => {
+    setTimeout(async () => {
+      try {
+        const status = await getDownloadProgress();
+        const jobs = Array.isArray(status.downloads) ? status.downloads : (status.filename ? [status] : []);
+        const mine = jobs.find((job) =>
+          (downloadId && job.id === downloadId) ||
+          (filename && String(job.filename) === String(filename))
+        );
+        if (!mine) {
+          // Gone without a trace: the server refused it, or it was cancelled.
+          showAlert({
+            title: "Download Not Running",
+            message: `The server accepted "${filename}" but has no record of it. It may have been refused or cancelled. Check the model folder, then try again.`,
+            danger: true,
+          });
+          return;
+        }
+        const failed = mine.error && !String(mine.error).toLowerCase().includes("cancelled");
+        if (failed && !mine.active) {
+          showAlert({ title: "Download Failed", message: mine.error, danger: true });
+          return;
+        }
+        setDownloadSpeed(mine.active ? "Connecting…" : mine.speed || "");
+      } catch (_) {
+        // A failed check is not a failed download; the poller still reports.
+      }
+    }, 1500);
+  };
+
   const downloadByUrl = async (url, expectedFilename, companion = null, options = {}) => {
     if (!options.skipExistingConfirm && allModelNames.includes(expectedFilename)) {
       if (!(await showConfirm({
@@ -1081,6 +1135,28 @@ function ModelManager({
       } else {
         res = await downloadTtsModel(url, expectedFilename);
       }
+      if (!res) {
+        showAlert({
+          title: "Download Not Started",
+          message: "The local server did not answer. Check that it is running, then try again.",
+          danger: true,
+        });
+        return;
+      }
+      if (!res.ok) {
+        // The server explains every refusal and the client used to throw it away:
+        // a 409 ("already downloading"), a 400 ("must end with .gguf"), or a
+        // download that fails in its first second all left the screen unchanged,
+        // which reads as "nothing happened".
+        pendingCompanionDownloadRef.current = null;
+        modelDownloadQueueRef.current = [];
+        showAlert({
+          title: "Download Not Started",
+          message: res.error || "The server refused the download without saying why.",
+          danger: true,
+        });
+        return;
+      }
       if (res && res.ok) {
         if (!companion && res.projectorUrl && res.projectorFilename) {
           pendingCompanionDownloadRef.current = {
@@ -1088,6 +1164,11 @@ function ModelManager({
             filename: res.projectorFilename,
           };
         }
+        // A download that dies in its first second is gone before the first poll:
+        // the job is already inactive when polling starts, so the "finished"
+        // branch never sees its error and the UI just sits there. Watching for a
+        // moment before declaring victory is what turns that into a real message.
+        watchDownloadStart(expectedFilename, res.downloadId);
         startProgressPolling(expectedFilename);
       } else {
         pendingCompanionDownloadRef.current = null;
@@ -1113,6 +1194,7 @@ function ModelManager({
           if (key) byKey[key] = job;
         });
         setDownloadJobs(byKey);
+        if (Array.isArray(status.partials)) setPartialDownloads(status.partials);
 
         const activeJobs = jobs.filter((job) => job.active);
         if (activeJobs.length > 0 || status.active) {
@@ -3070,6 +3152,18 @@ function ModelManager({
           <p style={{ fontSize: "0.75rem", color: "var(--md-sys-color-outline)", marginBottom: "12px" }}>
             Download any {activeModelType === "image" ? "Safetensors" : activeModelType === "text" ? "GGUF" : activeModelType === "speech" ? "Whisper .bin" : "Kokoro manifest"} model from Hugging Face directly to your models folder.
           </p>
+          {activeDownloadJobs.length === 0 && partialDownloads.length > 0 && (
+            <div className="model-search-warning" style={{ marginBottom: "12px" }}>
+              {partialDownloads.length === 1 ? "A previous download left a partial file" : `A previous download left ${partialDownloads.length} partial files`}
+              {" — "}
+              {partialDownloads
+                .slice(0, 3)
+                .map((item) => `${item.filename} (${formatBytes(item.bytes)})`)
+                .join(", ")}
+              {partialDownloads.length > 3 ? ` and ${partialDownloads.length - 3} more` : ""}
+              . Nothing is downloading now; starting that file again replaces it.
+            </div>
+          )}
           {activeDownloadJobs.length > 0 && (
             <div className="model-progress-section" style={{ marginTop: "0px", marginBottom: "12px" }}>
               <div className="model-progress-label">
