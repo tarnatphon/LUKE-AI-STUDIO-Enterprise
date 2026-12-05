@@ -164,6 +164,11 @@ export function normalizeModel(model) {
     // not a veto: the record is retired the moment the binary changes or the
     // model loads, so the row must not refuse the attempt.
     backendLimit: model?.backendLimit && typeof model.backendLimit === "object" ? model.backendLimit : null,
+    // A model that is a set of files: which companions it has, and which it still
+    // needs. The server folds the parts into one row, so this is how the row can
+    // say "needs 2 more files" before a load is attempted.
+    modelSet: model?.modelSet && typeof model.modelSet === "object" ? model.modelSet : null,
+    setFileCount: Number(model?.setFileCount) || 0,
   };
 }
 

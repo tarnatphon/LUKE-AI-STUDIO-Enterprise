@@ -2625,6 +2625,11 @@ function ModelManager({
                         ? `${model.language || "Whisper"} Model`
                         : "Kokoro ONNX Model"
                       } • {model.size || formatBytes(model.sizeBytes)}
+                      {model.modelSet?.complete
+                        ? ` • ${model.setFileCount} files`
+                        : model.modelSet
+                          ? ` • needs ${model.modelSet.missing.length} more file${model.modelSet.missing.length === 1 ? "" : "s"}`
+                          : ""}
                     </span>
                   </div>
                   
