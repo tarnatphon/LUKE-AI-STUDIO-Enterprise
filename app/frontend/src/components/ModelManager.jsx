@@ -1,5 +1,6 @@
 import { TEXT_MODEL_LIBRARY } from "../lib/text-model-library.mjs";
 import { buildLibraryFromFeed } from "../lib/model-library-feed.mjs";
+import { describeDownload as describeDownloadJob } from "../lib/download-progress-label.mjs";
 import { getSliderStyle } from "../lib/slider-style.mjs";
 import { safeExternalUrl } from "../lib/safe-link.mjs";
 import React, { memo, useState, useEffect, useCallback } from "react";
@@ -2798,14 +2799,14 @@ function ModelManager({
                             <span className="loading-dot"></span>
                             Downloading
                           </span>
-                          <span>{Number(downloadingJob?.progress) > 0 ? `${downloadingJob.progress}%` : "Preparing"}</span>
+                          <span>{describeDownloadJob(downloadingJob).label}</span>
                         </div>
                         <div className="model-progress-bar">
                           <div className="model-progress-fill" style={{ width: `${Math.min(100, Math.max(0, Number(downloadingJob?.progress) || 0))}%`, transition: "width 0.2s ease" }}></div>
                         </div>
-                        {downloadingJob?.speed && (
+                        {describeDownloadJob(downloadingJob).detail && (
                           <div style={{ fontSize: "0.7rem", color: "var(--md-sys-color-outline)", marginTop: "4px" }}>
-                            {downloadingJob.speed}{downloadingJob.eta > 0 ? ` • ETA ${downloadingJob.eta}s` : ""}
+                            {describeDownloadJob(downloadingJob).detail}
                           </div>
                         )}
                       </div>
@@ -2986,7 +2987,16 @@ function ModelManager({
                 const hasProjector = !model.projectorFilename || allModelNames.includes(model.projectorFilename);
                 const needsProjector = Boolean(hasMainModel && model.projectorFilename && !hasProjector);
                 const installed = hasMainModel && hasProjector;
-                const downloadJob = getDownloadJob(model.filename, model.projectorFilename, `${model.filename}.zip`);
+                // Every file of a set counts as "this model downloading". Without
+                // the companions, the card goes blank for the 2.85 GB spent on the
+                // VAE and the text encoder — three quarters of the wait — and then
+                // reappears at 0% for the last file.
+                const downloadJob = getDownloadJob(
+                  model.filename,
+                  model.projectorFilename,
+                  `${model.filename}.zip`,
+                  ...(model.requiredFiles || []).map((file) => file.filename)
+                );
                 const downloading = Boolean(downloadJob?.active);
                 const systemTier = getHardwareTier(specs);
                 const isRecommended = typeof model.recommendedFit === "boolean"
@@ -3035,14 +3045,14 @@ function ModelManager({
                             <span className="loading-dot"></span>
                             Downloading
                           </span>
-                          <span>{Number(downloadJob?.progress) > 0 ? `${downloadJob.progress}%` : "Preparing"}</span>
+                          <span>{describeDownloadJob(downloadJob).label}</span>
                         </div>
                         <div className="model-progress-bar">
                           <div className="model-progress-fill" style={{ width: `${Math.min(100, Math.max(0, Number(downloadJob?.progress) || 0))}%`, transition: "width 0.2s ease" }}></div>
                         </div>
-                        {downloadJob?.speed && (
+                        {describeDownloadJob(downloadJob).detail && (
                           <div style={{ fontSize: "0.7rem", color: "var(--md-sys-color-outline)", marginTop: "4px" }}>
-                            {downloadJob.speed}{downloadJob.eta > 0 ? ` • ETA ${downloadJob.eta}s` : ""}
+                            {describeDownloadJob(downloadJob).detail}
                           </div>
                         )}
                       </div>
@@ -3182,14 +3192,14 @@ function ModelManager({
                       <span style={{ fontSize: "0.75rem", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", maxWidth: "220px" }} title={job.filename}>
                         {job.filename}
                       </span>
-                      <span>{Number(job.progress) > 0 ? `${job.progress}%` : "Preparing"}</span>
+                      <span>{describeDownloadJob(job).label}</span>
                     </div>
                     <div className="model-progress-bar" style={{ margin: "4px 0" }}>
                       <div className="model-progress-fill" style={{ width: `${Math.min(100, Math.max(0, Number(job.progress) || 0))}%`, transition: "width 0.15s ease" }}></div>
                     </div>
                     <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
                       <span style={{ fontSize: "0.7rem", color: "var(--md-sys-color-outline)" }}>
-                        {job.speed || "Downloading"}{job.eta > 0 ? ` • ETA ${job.eta}s` : ""}
+                        {describeDownloadJob(job).detail || job.speed || "Downloading"}
                       </span>
                       <button type="button" className="m3-btn m3-btn-error" style={{ height: "28px", padding: "0 10px" }} onClick={() => handleCancelDownload(job.filename)}>
                         <Square size={12} />

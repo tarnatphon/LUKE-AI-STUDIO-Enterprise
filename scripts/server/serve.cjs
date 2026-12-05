@@ -8232,6 +8232,7 @@ function summarizeModelDownloads() {
     downloadedBytes: job.downloadedBytes,
     error: job.error,
     kind: job.kind,
+    startedAt: job.startedAt || null,
   }));
   const active = downloads.filter((job) => job.active);
   if (active.length === 0) {
@@ -8246,6 +8247,7 @@ function summarizeModelDownloads() {
       downloadedBytes: last?.downloadedBytes || downloadState.downloadedBytes || 0,
       error: last?.error || downloadState.error || null,
       kind: last?.kind || downloadState.kind || "model",
+      startedAt: last?.startedAt || null,
       downloads,
     };
   }
@@ -8638,10 +8640,17 @@ function startModelDownload(url, overrideFilename = null, targetDir = MODELS, ki
     downloadedBytes: 0,
     error: null,
     kind,
+    // When this transfer began. The panel shows elapsed time, because "has it
+    // been going for four seconds or forty minutes" is the question a progress
+    // bar without a clock cannot answer — and the one thing that distinguishes a
+    // slow download from a stuck one.
+    startedAt: Date.now(),
   };
   Object.assign(job, {
     active: true,
     filename,
+    // A redirect keeps the original start time: it is the same transfer.
+    startedAt: redirectCount > 0 ? job.startedAt || Date.now() : Date.now(),
     progress: redirectCount > 0 ? job.progress : 0,
     speed: redirectCount > 0 ? "Following redirect" : "0 MB/s",
     eta: 0,
