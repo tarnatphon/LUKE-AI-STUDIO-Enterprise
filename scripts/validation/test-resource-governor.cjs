@@ -369,7 +369,18 @@ section("6. Making room for a load that would otherwise be refused");
 }
 
 section("7. What the server gives up for a load, and what it never gives up");
-check("serve.cjs asks the module to plan the trade", serveSource.includes("planMakeRoom,") && /const plan = planMakeRoom\(\{ shortfallGb, engines: governedEngines\(\)/.test(serveSource));
+// The call spans several lines now, because the plan also carries `keepIds`: the
+// engine a load is replacing must not be released, or the load kills the backend it
+// is about to start on. Assert the call and both of its halves, not its layout.
+check(
+  "serve.cjs asks the module to plan the trade",
+  serveSource.includes("planMakeRoom,") &&
+    /const plan = planMakeRoom\(\{[\s\S]{0,220}?shortfallGb,[\s\S]{0,220}?engines: governedEngines\(\)/.test(serveSource)
+);
+check(
+  "and tells it which engine the load is replacing, so it is not released",
+  /planMakeRoom\(\{[\s\S]{0,400}?keepIds,?[\s\S]{0,80}?\}\)/.test(serveSource)
+);
 check(
   "the shortfall is the gap the budget measured, in the unit the budget measured it in",
   /const shortfallGb = gbShortfall\(budget\?\.estimateGb, budget\?\.availableGb\);/.test(serveSource)

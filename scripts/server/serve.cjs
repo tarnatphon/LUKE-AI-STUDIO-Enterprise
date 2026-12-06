@@ -2006,7 +2006,7 @@ function residentHeavyModelBytes() {
   return residentModelBreakdown().reduce((sum, part) => sum + part.bytes, 0);
 }
 
-function evaluateModelMemoryBudget({ targetPaths = [], targetType = "", gpuLayers = null } = {}) {
+function evaluateModelMemoryBudget({ targetPaths = [], targetType = "", gpuLayers = null, ignoreKinds = [] } = {}) {
   const budget = readModelMemoryBudget();
   const empty = {
     enabled: budget.enabled !== false,
@@ -2043,7 +2043,17 @@ function evaluateModelMemoryBudget({ targetPaths = [], targetType = "", gpuLayer
 
   const targetList = Array.isArray(targetPaths) ? targetPaths : [targetPaths];
   const targetBytes = targetList.reduce((sum, entry) => sum + estimateModelBytes(entry), 0);
-  const residentBytes = residentHeavyModelBytes();
+  // `ignoreKinds` is how a load says "this model is being replaced, its memory is
+  // mine" without pretending it is not there. Loading image model B on top of
+  // image model A used to charge all of A (7.04 GB on an 18 GB Mac) against B and
+  // refuse a load that would have fit the moment A was killed.
+  const ignore = new Set((Array.isArray(ignoreKinds) ? ignoreKinds : []).map(String));
+  const replacedEngineBytes = ignore.size > 0
+    ? residentModelBreakdown()
+        .filter((part) => ignore.has(String(part.kind)))
+        .reduce((sum, part) => sum + part.bytes, 0)
+    : 0;
+  const residentBytes = Math.max(0, residentHeavyModelBytes() - replacedEngineBytes);
 
   const totalRamBytes = os.totalmem();
   const reserveBytes = reserveGb * 1024 ** 3;
@@ -3780,11 +3790,18 @@ function imageWantedByScheduler() {
  * This is the only path allowed to give up the image engine, because generation
  * runs browser-to-backend and the server cannot tell how long it has been idle.
  */
-async function makeRoomForLoad({ budget = null, wanted = "this model", insideLlmLock = false } = {}) {
+async function makeRoomForLoad({ budget = null, wanted = "this model", insideLlmLock = false, keepIds = [] } = {}) {
   // Both figures are already GB, so this subtraction stays in GB: dividing
   // them by 1024³ again is what made every shortfall 0.00 GB.
   const shortfallGb = gbShortfall(budget?.estimateGb, budget?.availableGb);
-  const plan = planMakeRoom({ shortfallGb, engines: governedEngines(), policy: resourceGovernorPolicy() });
+  const plan = planMakeRoom({
+    shortfallGb,
+    engines: governedEngines(),
+    policy: resourceGovernorPolicy(),
+    // The engine this load replaces is released by the load itself. Putting it in
+    // the plan killed the backend and then gave up, so a swap could never happen.
+    keepIds,
+  });
 
   if (plan.code !== "MAKE_ROOM") {
     // Only the interesting failure is worth a line: "nothing else is loaded" is
@@ -7783,10 +7800,18 @@ async function startBackend(settings = {}) {
         : path.join(MODELS, companion));
     }
   }
+  // Is this load replacing another image model? Then that model's bytes are the
+  // ones being freed, and counting them against this load refused every swap:
+  // "Not enough memory ... 7.04 GB is already loaded" for a like-for-like change
+  // of quant on the same architecture.
+  const replacingImageModel = Boolean(backendProc || backendReady) && Boolean(currentSettings.model);
+  const replacedKinds = replacingImageModel ? ["image", "image-loading"] : [];
+
   let imageBudget = evaluateModelMemoryBudget({
     targetPaths: budgetPaths,
     targetType: "image",
     gpuLayers: currentSettings.useGpu ? -1 : 0,
+    ignoreKinds: replacedKinds,
   });
   if (imageBudget.blocking) {
     // The same trade in the other direction: a chat model reloads the moment the
@@ -7797,12 +7822,16 @@ async function startBackend(settings = {}) {
       // Not inside the LLM lock, so a chat model given up here queues behind
       // whatever it is doing instead of being stopped mid-answer.
       insideLlmLock: false,
+      keepIds: replacingImageModel ? ["image"] : [],
     });
     if (madeRoom.released.length > 0) {
       imageBudget = evaluateModelMemoryBudget({
         targetPaths: budgetPaths,
         targetType: "image",
         gpuLayers: currentSettings.useGpu ? -1 : 0,
+        // Still ignoring the model being replaced: this backend is about to be
+        // killed by the caller, so its bytes are not a reason to refuse.
+        ignoreKinds: replacedKinds,
       });
     }
   }
