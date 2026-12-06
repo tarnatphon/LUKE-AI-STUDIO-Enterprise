@@ -58,7 +58,11 @@ function loadInternals(modelsDir) {
   const guard = source.slice(guardStart, guardEnd);
   assert.match(guard, /return null;/, "the guard body must be readable");
 
-  const factory = new Function("fs", "path", "MODELS", "detectModelFamily", "getPathSize", "formatBytes", "pathInside", `
+  // The resolver searches app/llm-models/ as well, for a text encoder that belongs
+  // to the Text workspace. Give the sandbox that path; a bare name here is a
+  // ReferenceError the moment the resolver runs.
+  const LLM_MODELS = path.join(root, "app", "llm-models");
+  const factory = new Function("fs", "path", "MODELS", "detectModelFamily", "getPathSize", "formatBytes", "pathInside", "LLM_MODELS", `
     ${resolver}
     ${guard}
     return { resolveModelSet, isModelSetMember, modelSetArchitecture, getModelLoadIssue, isModelComponentFile, findVaeFile, findTextEncoderFile };
@@ -80,7 +84,8 @@ function loadInternals(modelsDir) {
       } catch (_) { return 0; }
     },
     (n) => `${n} bytes`,
-    (child, parent) => path.resolve(child).startsWith(path.resolve(parent))
+    (child, parent) => path.resolve(child).startsWith(path.resolve(parent)),
+    LLM_MODELS
   );
 }
 
