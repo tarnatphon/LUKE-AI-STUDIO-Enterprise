@@ -1880,12 +1880,30 @@ async function generateImageViaOpenAiCompat({ baseUrl, payload, prompt, negative
  * afford. Nothing is silently overridden; a preset is applied to `constraints`
  * by the UI (see applyQualityPreset), where the user can see the numbers change.
  */
+/**
+ * Which family to plan for.
+ *
+ * Filename detection is exact, so it wins whenever it recognises the model. The
+ * stored family is only a fallback for a model whose name says nothing — and it
+ * must never override a name it disagrees with, because that is how a switch from
+ * SDXL to Z-Image planned 28 steps at CFG 5 for a distilled model that wants 8 at
+ * CFG 1.
+ */
+function familyFor(activeModelName, storedFamily) {
+  const detected = detectModelFamily(activeModelName);
+  if (detected && detected !== "unknown") return detected;
+  const stored = String(storedFamily || "").trim().toLowerCase();
+  return stored || detected;
+}
+
 export function resolveImagePlan(constraints = {}, activeModelName = "") {
   // The shape is resolved by the shared module, so the request and the chip
   // cannot disagree about which pixels are about to be sampled.
   const plan = planImageQuality({
     model: activeModelName,
-    family: constraints?.modelFamily,
+    // Same rule as applyQualityPreset: a family recorded for a different model
+    // must not decide this one's sampler.
+    family: familyFor(activeModelName, constraints?.modelFamily),
     tier: constraints?.hardwareTier,
     vramGb: constraints?.vramGb,
     preset: constraints?.qualityPreset,
@@ -1940,7 +1958,9 @@ export function resolveImagePlan(constraints = {}, activeModelName = "") {
   // disagreement this workspace is being fixed for.
   const asPreset = planImageQuality({
     model: activeModelName,
-    family: constraints?.modelFamily,
+    // The comparison must plan for the same model the plan above did, or a stale
+    // family would flag every switch as "custom" for the wrong reason.
+    family: familyFor(activeModelName, constraints?.modelFamily),
     tier: constraints?.hardwareTier,
     vramGb: constraints?.vramGb,
     preset: resolved.preset,
@@ -1968,9 +1988,22 @@ export function resolveImagePlan(constraints = {}, activeModelName = "") {
  * click, visible consequences, every knob still reachable afterwards.
  */
 export function applyQualityPreset(constraints = {}, preset, activeModelName = "", tier = "") {
+  // The family comes from the model being *switched to*, not from the constraints.
+  //
+  // `constraints.modelFamily` still describes the model that was loaded a moment
+  // ago: App.jsx assigns it in the same handler that calls this, so reading the
+  // stale value meant a switch from SDXL to Z-Image Turbo planned at SDXL's 28
+  // steps and CFG 5 — and a distilled model at CFG 5 produces the burnt,
+  // over-saturated look that gets blamed on the model itself. The filename check
+  // is exact (`detectModelFamily`), so it is the better answer whenever there is a
+  // filename to check; the stored family remains the fallback for a caller that
+  // has none, and stays an explicit choice for a caller that passes a real hint
+  // while the model is already loaded.
   const plan = planImageQuality({
     model: activeModelName,
-    family: constraints?.modelFamily,
+    // Only trust the stored family when it describes this same model. Otherwise
+    // the filename decides — see the note above.
+    family: familyFor(activeModelName, constraints?.modelFamily),
     tier: constraints?.hardwareTier || tier,
     vramGb: constraints?.vramGb,
     preset,
