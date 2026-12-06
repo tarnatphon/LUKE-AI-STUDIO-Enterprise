@@ -7777,7 +7777,10 @@ async function startBackend(settings = {}) {
   const budgetSet = resolveModelSet(imageModelPath);
   if (budgetSet && budgetSet.missing.length === 0) {
     for (const companion of [budgetSet.vae, budgetSet.textEncoder]) {
-      if (companion) budgetPaths.push(path.join(MODELS, companion));
+      if (!companion) continue;
+      budgetPaths.push(companion === budgetSet.textEncoder && budgetSet.textEncoderPath
+        ? budgetSet.textEncoderPath
+        : path.join(MODELS, companion));
     }
   }
   let imageBudget = evaluateModelMemoryBudget({
@@ -7898,7 +7901,9 @@ async function startBackend(settings = {}) {
           ? imageLoadPath
           : path.join(MODELS, modelSet.diffusionModel),
         "--vae",             path.join(MODELS, modelSet.vae),
-        "--llm",             path.join(MODELS, modelSet.textEncoder),
+        // Its real location: a Qwen3 encoder kept for the Text workspace lives in
+        // app/llm-models/, and llama.cpp does not care which folder it is in.
+        "--llm",             modelSet.textEncoderPath || path.join(MODELS, modelSet.textEncoder),
         "--steps",           String(currentSettings.steps),
         "--cfg-scale",       String(currentSettings.cfgScale),
         "--sampling-method", currentSettings.sampler,
@@ -9142,19 +9147,93 @@ function findVaeFile(filenames, architecture) {
  * --llm, which reads a GGUF, so it only qualifies when nothing else does and the
  * caller says which architecture expects it.
  */
+// Names that read as a text encoder rather than a chat model. Used to widen the
+// search into app/llm-models/ without dragging a chat weight file along with it.
+/**
+ * Which encoder a given architecture wants, when several encoders are present.
+ *
+ * A Qwen2.5 chat model sitting next to a Z-Image set must not be chosen over the
+ * Qwen3-4B the architecture needs; size alone cannot tell them apart.
+ */
+function preferredEncoderRe(architecture) {
+  if (architecture === "z-image") return /qwen3|qwen_?3/i;
+  if (architecture === "flux") return /t5|umt5/i;
+  return null;
+}
+
 function findTextEncoderFile(filenames, architecture) {
+  // `filenames` may include names discovered in app/llm-models/ as well as the
+  // selected file's own folder — see textEncoderCandidates. Size lookups go
+  // through pathForModelFile, which knows both directories.
   const ggufs = filenames.filter((name) => name.toLowerCase().endsWith(".gguf"));
   if (ggufs.length === 0) return "";
   const encoderish = ggufs.filter((name) => {
     const lower = name.toLowerCase();
     return /qwen3|qwen2\.5|qwen_?3|umt5|t5|llm|text[-_]?encoder|instruct/.test(lower);
   });
-  const pool = encoderish.length > 0 ? encoderish : ggufs;
+  let pool = encoderish.length > 0 ? encoderish : ggufs;
+  const preferred = preferredEncoderRe(architecture);
+  if (preferred) {
+    const matches = pool.filter((name) => preferred.test(name));
+    // Only narrow when the preference still leaves something to choose from.
+    if (matches.length > 0) pool = matches;
+  }
   // Smallest wins: the text encoder is the small half of these sets, and the
   // unet GGUF in the same folder is the largest file there.
   return pool
-    .map((name) => ({ name, size: getPathSize(path.join(MODELS, name)) }))
+    .map((name) => ({ name, size: getPathSize(pathForModelFile(name)) }))
     .sort((a, b) => a.size - b.size)[0].name;
+}
+
+/**
+ * The full path of a model file, wherever it lives.
+ *
+ * A text encoder is a llama.cpp GGUF, and this app keeps GGUFs made for the *Text*
+ * workspace in `app/llm-models/`. A user who downloaded a Qwen3 encoder from the
+ * Text tab therefore has a perfectly good encoder that `app/models/` does not
+ * contain — and the Z-Image row told them to "put a Qwen3-4B text encoder .gguf in
+ * app/models/ next to it" while that file already existed one folder away.
+ *
+ * The diffusion model and the VAE must stay together (the backend is launched with
+ * their paths), so only the encoder is looked up in both places. Ambiguity is
+ * resolved towards `app/models/`: the folder the message names is the one that
+ * wins, so a loader never silently picks a different file from the one the UI
+ * reports.
+ */
+function pathForModelFile(name) {
+  const inModels = path.join(MODELS, name);
+  if (fs.existsSync(inModels)) return inModels;
+  const inLlm = path.join(LLM_MODELS, name);
+  if (fs.existsSync(inLlm)) return inLlm;
+  return inModels;
+}
+
+/**
+ * GGUF names in app/models/ plus app/llm-models/, deduplicated, models/ first.
+ *
+ * Only files that look like a text encoder are taken from app/llm-models/. That
+ * folder is full of chat models, and `findTextEncoderFile` falls back to *any*
+ * gguf when nothing matches — fine inside app/models/, where the only GGUFs belong
+ * to sets, but wrong here: without this filter the first chat model a user
+ * installed would be handed to llama.cpp as Z-Image's text encoder and the
+ * generation would fail for a reason nobody could see.
+ */
+function textEncoderCandidates(others, architecture) {
+  const seen = new Set(others.map((name) => String(name)));
+  // Only the exact family the architecture asks for, and only when we know which
+  // that is. A generic word like "instruct" appears in the filename of every chat
+  // model ever published, so a looser rule picks Llama-3.2-8B-Instruct as
+  // Z-Image's text encoder — measured, not imagined.
+  const wanted = preferredEncoderRe(architecture);
+  if (!wanted) return [...others];
+  let llmNames = [];
+  try {
+    llmNames = fs.readdirSync(LLM_MODELS)
+      .filter((name) => name.toLowerCase().endsWith(".gguf") && wanted.test(name));
+  } catch (_) {
+    llmNames = [];
+  }
+  return [...others, ...llmNames.filter((name) => !seen.has(name))];
 }
 
 /**
@@ -9167,6 +9246,29 @@ function findTextEncoderFile(filenames, architecture) {
  *
  * @returns {null | {architecture, diffusionModel, vae, textEncoder, missing: string[]}}
  */
+/**
+ * GGUFs already sitting where an encoder was asked for.
+ *
+ * So the refusal can distinguish "you have not downloaded it" from "it is here and
+ * I do not recognise it as an encoder" — two different problems that used to get
+ * the same sentence.
+ */
+function describePresentGgufs(exclude = []) {
+  const skip = new Set(exclude.map((name) => String(name)));
+  const names = new Set();
+  for (const dir of [MODELS, LLM_MODELS]) {
+    try {
+      for (const name of fs.readdirSync(dir)) {
+        // The diffusion file itself is a .gguf sitting in the same folder; naming
+        // it back as an unrecognised encoder is noise dressed as a hint.
+        if (!name.toLowerCase().endsWith(".gguf") || skip.has(name)) continue;
+        names.add(name);
+      }
+    } catch (_) {}
+  }
+  return [...names];
+}
+
 function resolveModelSet(modelPath) {
   const filename = path.basename(String(modelPath || ""));
   if (!filename) return null;
@@ -9197,7 +9299,7 @@ function resolveModelSet(modelPath) {
   // selected one, so a vae chosen by mistake is reported as a missing diffusion
   // model rather than silently launched as one.
   const vae = findVaeFile(others, architecture);
-  const textEncoder = findTextEncoderFile(others, architecture);
+  const textEncoder = findTextEncoderFile(textEncoderCandidates(others, architecture), architecture);
 
   const missing = [];
   if (!vae) {
@@ -9218,6 +9320,13 @@ function resolveModelSet(modelPath) {
     diffusionModel,
     vae,
     textEncoder,
+    // Where that encoder actually is. Empty when there is none.
+    textEncoderPath: textEncoder ? pathForModelFile(textEncoder) : "",
+    // "app/llm-models" when the encoder was found there, so the UI can say so
+    // instead of repeating "put it in app/models" about a file that exists.
+    textEncoderFolder: textEncoder
+      ? (path.dirname(pathForModelFile(textEncoder)) === path.resolve(LLM_MODELS) ? "llm-models" : "models")
+      : "",
     missing,
     // The one question every caller asks. Computed here so nobody has to remember
     // that "complete" means an empty `missing` list — reading a `.complete` that
@@ -9338,9 +9447,27 @@ function getModelLoadIssue(modelPath) {
           : set?.architecture === "qwen-image" ? "Qwen-Image"
             : set?.architecture === "flux" ? "Flux"
               : "multi-file";
-      const missing = set && set.missing.length > 0
-        ? ` Put ${set.missing.join(" and ")} in app/models/ next to it.`
-        : " These load as a set: the diffusion model plus a VAE and a text encoder, all in app/models/.";
+      // Say which folder, and say what is actually there.
+      //
+      // The advice used to be "put it in app/models/" unconditionally, which is
+      // wrong twice over: a text encoder is a llama.cpp GGUF and this app already
+      // keeps those in app/llm-models/ for the Text workspace, and a file that is
+      // present but unrecognised needs a different sentence again — "add it" to
+      // somebody who just added it reads as the app being broken.
+      let missing = "";
+      if (set && set.missing.length > 0) {
+        const present = describePresentGgufs([
+          set.diffusionModel,
+          set.vae,
+          set.textEncoder,
+        ].filter(Boolean));
+        missing = ` Put ${set.missing.join(" and ")} in app/models/ next to it.`;
+        if (present.length > 0) {
+          missing += ` Already there but not recognised as an encoder: ${present.join(", ")}.`;
+        }
+      } else {
+        missing = " These load as a set: the diffusion model plus a VAE and a text encoder, all in app/models/ (a text encoder may also live in app/llm-models/).";
+      }
       return `${filename} needs its companion files before it can run. It is the diffusion half of a ${architectureLabel} model, which loads with --diffusion-model plus a separate VAE and text encoder.${missing}`;
     }
   }

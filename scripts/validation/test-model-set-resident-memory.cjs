@@ -85,7 +85,7 @@ function loadInternals(modelsDir) {
 
   const { detectModelFamily } = require(path.join(root, "scripts", "server", "image-quality.cjs"));
   const factory = new Function(
-    "fs", "path", "MODELS", "detectModelFamily", "getPathSize", "formatBytes", "pathInside",
+    "fs", "path", "MODELS", "detectModelFamily", "getPathSize", "formatBytes", "pathInside", "LLM_MODELS",
     `${source.slice(start, end)}
      // A set's total equals the sum of its parts, so measuring "normally" would
      // return the same bytes and make the assertion meaningless. Measuring one
@@ -97,6 +97,9 @@ function loadInternals(modelsDir) {
      ${helper}
      return { resolveModelSet, estimateModelBytes, estimateImageModelBytes };`
   );
+  // The resolver also searches app/llm-models/ for a text encoder, so the
+  // harness must give it that path rather than leave the name undefined.
+  const LLM_MODELS = path.join(root, "app", "llm-models");
   return factory(
     fs, path, modelsDir, detectModelFamily,
     (target) => {
@@ -105,7 +108,7 @@ function loadInternals(modelsDir) {
         return stat.isFile() ? stat.size : 0;
       } catch (_) { return 0; }
     },
-    (n) => `${n}`, (a, b) => true
+    (n) => `${n}`, (a, b) => true, LLM_MODELS
   );
 }
 
