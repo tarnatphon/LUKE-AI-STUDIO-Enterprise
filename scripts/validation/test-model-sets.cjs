@@ -261,7 +261,8 @@ function main() {
     // 16 GB machine is an out-of-memory kill partway into the first image.
     const at = source.indexOf("const budgetPaths = [imageModelPath];");
     assert.ok(at > 0, "the budget must be built from a path list");
-    const block = source.slice(at, at + 700);
+    // The call now also passes ignoreKinds, so it is wider than 700 characters.
+    const block = source.slice(at, at + 1400);
     assert.match(block, /budgetSet\.vae/);
     assert.match(block, /budgetSet\.textEncoder/);
     assert.match(block, /targetPaths: budgetPaths/, "the evaluation must receive every file");

@@ -337,7 +337,7 @@ function planRelease({ now = Date.now(), engines = [], pressure = null, policy =
  * released, because a killed engine plus a refused load is worse than the
  * refusal alone.
  */
-function planMakeRoom({ shortfallGb = 0, engines = [], policy = DEFAULT_POLICY } = {}) {
+function planMakeRoom({ shortfallGb = 0, engines = [], policy = DEFAULT_POLICY, keepIds = [] } = {}) {
   const refuse = (code, reason) => ({ engines: [], code, reason, freedGb: 0 });
 
   if (policy.enabled === false) return refuse("DISABLED", "the resource governor is switched off");
@@ -345,16 +345,40 @@ function planMakeRoom({ shortfallGb = 0, engines = [], policy = DEFAULT_POLICY }
   const gap = Number(shortfallGb) || 0;
   if (!(gap > 0)) return refuse("NO_SHORTFALL", "the load already fits");
 
+  // `keepIds` is the engine the load is *replacing*, and it must not be in the plan.
+  //
+  // Loading image model B while image model A is resident was refused with "Not
+  // enough memory ... 7.04 GB is already loaded" and never attempted, even though
+  // the governor's plan released A — the biggest candidate, and the engine being
+  // replaced. releaseEngine() kills the backend; startBackend() then re-decides
+  // whether to launch, and the check at that point declares the backend dead and
+  // gives up. Model B could therefore never replace model A, and the size of A was
+  // charged against B's budget for the same reason.
+  //
+  // Keeping the replacing engine out of the plan is not a loss: its memory is
+  // reclaimed by the load itself, one line later, and the caller prices it in.
+  const keep = new Set((Array.isArray(keepIds) ? keepIds : []).map((id) => String(id)));
   const candidates = engines.filter(
-    (engine) => engine && engine.resident && engine.makeRoom && !engine.busy && Number(engine.sizeGb) > 0
+    (engine) =>
+      engine &&
+      engine.resident &&
+      engine.makeRoom &&
+      !engine.busy &&
+      Number(engine.sizeGb) > 0 &&
+      !keep.has(String(engine.id))
   );
   if (candidates.length === 0) {
     const resident = engines.filter((engine) => engine && engine.resident);
+    const replaced = resident.filter((engine) => keep.has(String(engine.id)));
     return refuse(
       "NOTHING_TO_RELEASE",
       resident.length === 0
         ? "nothing else is loaded"
-        : `loaded but not releasable to make room: ${resident.map((engine) => engine.id).join(", ")}`
+        : replaced.length > 0 && replaced.length === resident.length
+          // The load replaces the only thing resident: there is nothing to free
+          // *instead*, and saying "not releasable" would suggest it is stuck.
+          ? "this load replaces the model that is loaded, so there is nothing else to free"
+          : `loaded but not releasable to make room: ${resident.map((engine) => engine.id).join(", ")}`
     );
   }
 
